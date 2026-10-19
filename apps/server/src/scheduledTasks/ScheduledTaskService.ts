@@ -72,6 +72,7 @@ import {
   isMissedFixedTimeRun,
   isSameSchedule,
   nextScheduledRunAt,
+  withStoredCalendar,
 } from "./Schedule.ts";
 import {
   redactHeaders,
@@ -1831,7 +1832,9 @@ export const layer = Layer.effect(
             }
           : input.schedule.type === "once"
             ? { type: "once", runAt: iso(DateTime.makeUnsafe(input.schedule.runAt)) }
-            : input.schedule;
+            : input.schedule.type === "fixed_time"
+              ? withStoredCalendar(input.schedule, existingTask?.schedule)
+              : input.schedule;
       const webhook =
         input.schedule.type === "webhook"
           ? yield* Effect.gen(function* () {
