@@ -21285,7 +21285,6 @@
   "c20dc0afc7217fec": "pull automatique branche par défaut extraction actuelle fast forward upstream",
   "28245cf117e2dba3": "Méthode de fusion par défaut",
   "05687ad16a38bd2d": "pull request fusion squash rebase dernière sélection",
-  "8741aa00df2aae1a": "linear jira tickets gestionnaire équipe clé api connecter lier projet",
   "c3b53d05717c10dd": "Gestion de versions",
   "21eb8942d936fa12": "Intervalle de git fetch",
   "ae890328c0aa7f00": "automatique branche distante actualisation arrière-plan identifiants clés de sécurité secondes désactivé",
@@ -23187,5 +23186,14 @@
   "cae9a2562d292fb2": "Supprimé lorsque vous vous déconnectez de T3 Connect ou changez de compte.",
   "d26940b4c84bc412": "Impossible d’associer directement",
   "cf60d69dc03bf548": "Cette route a été modifiée ou supprimée pendant l’association.",
-  "7fb949a3145125c8": "Association…"
+  "7fb949a3145125c8": "Association…",
+  "682805e93477b37a": [
+    "Not connected. Add your ",
+    ["credential"],
+    " or use ",
+    ["login"],
+    " to list its issues."
+  ],
+  "53df35ba1dd6f238": "Authentification",
+  "df518841030c5fb6": "linear jira twg issues tracker team api key connect bind project"
 }

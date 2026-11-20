@@ -13973,5 +13973,13 @@
   "58e50732a57c3e94": "Supprimé lorsque vous vous déconnectez de T3 Connect ou changez de compte.",
   "5a6ecd53c23f1ef1": [["address"], " · associé directement"],
   "d26940b4c84bc412": "Impossible d’associer directement",
-  "cf60d69dc03bf548": "Cette route a été modifiée ou supprimée pendant l’association."
+  "cf60d69dc03bf548": "Cette route a été modifiée ou supprimée pendant l’association.",
+  "682805e93477b37a": [
+    "Not connected. Add your ",
+    ["credential"],
+    " or use ",
+    ["login"],
+    " to list its issues."
+  ],
+  "53df35ba1dd6f238": "Authentification"
 }

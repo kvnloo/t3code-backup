@@ -20273,7 +20273,6 @@
   "c20dc0afc7217fec": "自動プル デフォルトブランチ 現在のチェックアウト 早送り アップストリーム auto pull",
   "28245cf117e2dba3": "デフォルトのマージ方法",
   "05687ad16a38bd2d": "プルリクエスト マージ スカッシュ リベース 前回選択 merge method",
-  "8741aa00df2aae1a": "linear jira issue トラッカー チーム api キー 接続 バインド プロジェクト",
   "c3b53d05717c10dd": "ソース管理",
   "21eb8942d936fa12": "Git フェッチの間隔",
   "ae890328c0aa7f00": "自動 リモート ブランチ 更新 バックグラウンド 資格情報 セキュリティキー 秒 オフ fetch",
@@ -22066,5 +22065,14 @@
   "cae9a2562d292fb2": "T3 Connect からサインアウトするか、アカウントを切り替えると削除されます。",
   "d26940b4c84bc412": "直接ペアリングできませんでした",
   "cf60d69dc03bf548": "ペアリング中にこのルートが変更または削除されました。",
-  "7fb949a3145125c8": "ペアリング中…"
+  "7fb949a3145125c8": "ペアリング中…",
+  "682805e93477b37a": [
+    "Not connected. Add your ",
+    ["credential"],
+    " or use ",
+    ["login"],
+    " to list its issues."
+  ],
+  "53df35ba1dd6f238": "認証",
+  "df518841030c5fb6": "linear jira twg issues tracker team api key connect bind project"
 }

@@ -20131,7 +20131,6 @@
   "c20dc0afc7217fec": "자동 풀 기본 브랜치 현재 체크아웃 빨리 감기 업스트림",
   "28245cf117e2dba3": "기본 병합 방법",
   "05687ad16a38bd2d": "풀 리퀘스트 병합 스쿼시 리베이스 마지막 선택",
-  "8741aa00df2aae1a": "linear jira 이슈 트래커 팀 api 키 연결 바인딩 프로젝트",
   "c3b53d05717c10dd": "소스 제어",
   "21eb8942d936fa12": "Git fetch 간격",
   "ae890328c0aa7f00": "자동 원격 브랜치 새로 고침 백그라운드 자격 증명 보안 키 초 끔",
@@ -21899,5 +21898,14 @@
   "cae9a2562d292fb2": "T3 Connect에서 로그아웃하거나 계정을 전환하면 제거됩니다.",
   "d26940b4c84bc412": "직접 페어링하지 못했습니다",
   "cf60d69dc03bf548": "페어링 중에 이 경로가 변경되거나 삭제되었습니다.",
-  "7fb949a3145125c8": "페어링 중…"
+  "7fb949a3145125c8": "페어링 중…",
+  "682805e93477b37a": [
+    "Not connected. Add your ",
+    ["credential"],
+    " or use ",
+    ["login"],
+    " to list its issues."
+  ],
+  "53df35ba1dd6f238": "인증",
+  "df518841030c5fb6": "linear jira twg issues tracker team api key connect bind project"
 }
