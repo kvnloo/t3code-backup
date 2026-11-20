@@ -23151,5 +23151,17 @@
   "cae9a2562d292fb2": "Wird entfernt, wenn du dich von T3 Connect abmeldest oder das Konto wechselst.",
   "d26940b4c84bc412": "Direkte Kopplung fehlgeschlagen",
   "cf60d69dc03bf548": "Diese Route wurde während der Kopplung geändert oder entfernt.",
-  "7fb949a3145125c8": "Wird gekoppelt…"
+  "7fb949a3145125c8": "Wird gekoppelt…",
+  "560e546c9dd13e52": "Dieses Feld ist erforderlich.",
+  "78e06eb845971a06": "Wähle einen gültigen Wert.",
+  "e3e4e4e98806b070": "Gib einen Wert ein.",
+  "613176dbeeccd6d7": "Gib eine gültige Zahl ein.",
+  "d05678d8b247012c": "Verwende das Format YYYY-MM-DD.",
+  "afc362b8027c521d": "Gib ein gültiges Datum und eine gültige Uhrzeit ein.",
+  "ffea13d32ad53049": "Dieses Feld muss im Jira-Editor bearbeitet werden.",
+  "d75eaa59aa4e3221": "Wert auswählen…",
+  "d9fe6b8a2f660e7b": "Ein Pflichtfeld benötigt den Jira-Editor. Führe diesen Statuswechsel in Jira aus.",
+  "70c19b23c2161635": "In Jira öffnen",
+  "553b6ca4dea977db": "Wird angewendet…",
+  "99b0242c710a400a": "Statuswechsel ausführen"
 }

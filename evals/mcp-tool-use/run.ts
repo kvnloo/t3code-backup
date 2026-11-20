@@ -511,6 +511,7 @@ const t3SourceTools: ReadonlyArray<Tool.Any> = [
   PreviewControlsToolkit,
   WorktreeToolkit,
   PullRequestsToolkit,
+  IssuesToolkit,
   PreviewToolkit,
   IssuesToolkit,
   DeviceToolkit,
