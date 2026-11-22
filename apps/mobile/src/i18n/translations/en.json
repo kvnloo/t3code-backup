@@ -13490,5 +13490,10 @@
   "15cf1e5f6faf65ee": "No voice matches.",
   "2a2fa55f8a6965af": "Goal objective",
   "a49ef781dc54ea85": "Copy goal",
-  "8a4854e7c82b6069": "Shows the goal objective and usage"
+  "8a4854e7c82b6069": "Shows the goal objective and usage",
+  "ea8ce1c79f81b25d": "Changing push remote",
+  "18cf05cd2cd7dd0e": "Push remote",
+  "8ba218cd9a65f767": "Not chosen",
+  "00c1e5d0b43e70be": "This repository has several remotes and the branch has none chosen yet. It will track the one you pick.",
+  "db3369af717edbfb": "Push to which remote?"
 }

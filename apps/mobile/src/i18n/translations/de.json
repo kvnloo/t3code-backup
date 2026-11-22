@@ -13743,5 +13743,10 @@
   "15cf1e5f6faf65ee": "Keine Stimme passt.",
   "2a2fa55f8a6965af": "Zielvorgabe",
   "a49ef781dc54ea85": "Ziel kopieren",
-  "8a4854e7c82b6069": "Zeigt die Zielvorgabe und die Nutzung an"
+  "8a4854e7c82b6069": "Zeigt die Zielvorgabe und die Nutzung an",
+  "ea8ce1c79f81b25d": "Push-Remote wird geändert",
+  "18cf05cd2cd7dd0e": "Push-Remote",
+  "8ba218cd9a65f767": "Nicht ausgewählt",
+  "00c1e5d0b43e70be": "Dieses Repository hat mehrere Remotes und für diesen Branch wurde noch keines ausgewählt. Er wird das ausgewählte Remote verfolgen.",
+  "db3369af717edbfb": "An welches Remote pushen?"
 }
