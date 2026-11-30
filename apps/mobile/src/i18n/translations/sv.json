@@ -13778,5 +13778,15 @@
   "58e50732a57c3e94": "Tas bort när du loggar ut från T3 Connect eller byter konto.",
   "5a6ecd53c23f1ef1": [["address"], " · parkopplad direkt"],
   "d26940b4c84bc412": "Det gick inte att parkoppla direkt",
-  "cf60d69dc03bf548": "Den här rutten ändrades eller togs bort under parkopplingen."
+  "cf60d69dc03bf548": "Den här rutten ändrades eller togs bort under parkopplingen.",
+  "33591d9596fb7cb7": "Lägg till en kommentar",
+  "0611cd78088f956b": "Bilden är inte tillgänglig",
+  "f5ee86444d3e6bac": "Formatering",
+  "e17bae3a53e3c4b3": "Fetstil",
+  "87c4a6e8013172f4": "Kursiv",
+  "109351f62a9135ff": "Genomstruken",
+  "b370ba1ec6be6df9": "Punktlista",
+  "1f5ee607795f69d4": "Numrerad lista",
+  "3c81db63513b8f5f": "Infoga tabell",
+  "cd98f9268eebd233": "Infoga expanderbart block"
 }
