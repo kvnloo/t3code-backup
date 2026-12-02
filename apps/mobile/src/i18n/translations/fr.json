@@ -14145,5 +14145,8 @@
   ],
   "7a101aceb8045610": [
     ["count", "plural", { "one": [["count"], " en cours"], "other": [["count"], " en cours"] }]
-  ]
+  ],
+  "5a880d5a7ba95979": "Passer le compactage et envoyer",
+  "d2df20a7faeba496": ["Passer le compactage et envoyer le message en file d’attente ", ["number"]],
+  "7f5ef0f6ded1ffa7": "Passer et envoyer"
 }

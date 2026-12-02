@@ -14088,5 +14088,8 @@
       "plural",
       { "one": [["count"], " em execução"], "other": [["count"], " em execução"] }
     ]
-  ]
+  ],
+  "5a880d5a7ba95979": "Pular a compactação e enviar",
+  "d2df20a7faeba496": ["Pular a compactação e enviar, mensagem da fila ", ["number"]],
+  "7f5ef0f6ded1ffa7": "Pular e enviar"
 }

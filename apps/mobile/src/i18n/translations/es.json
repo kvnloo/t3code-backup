@@ -14108,5 +14108,8 @@
       "plural",
       { "one": [["count"], " en ejecución"], "other": [["count"], " en ejecución"] }
     ]
-  ]
+  ],
+  "5a880d5a7ba95979": "Omitir la compactación y enviar",
+  "d2df20a7faeba496": ["Omitir la compactación y enviar, mensaje en cola ", ["number"]],
+  "7f5ef0f6ded1ffa7": "Omitir y enviar"
 }

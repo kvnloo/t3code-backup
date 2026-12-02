@@ -13946,5 +13946,8 @@
   ],
   "7a101aceb8045610": [
     ["count", "plural", { "one": [["count"], " körs"], "other": [["count"], " körs"] }]
-  ]
+  ],
+  "5a880d5a7ba95979": "Hoppa över komprimering och skicka",
+  "d2df20a7faeba496": ["Hoppa över komprimering och skicka, köat meddelande ", ["number"]],
+  "7f5ef0f6ded1ffa7": "Hoppa över & skicka"
 }

@@ -15196,5 +15196,8 @@
         "other": [["count"], " działa"]
       }
     ]
-  ]
+  ],
+  "5a880d5a7ba95979": "Pomiń kompaktowanie i wyślij",
+  "d2df20a7faeba496": ["Pomiń kompaktowanie i wyślij, wiadomość w kolejce ", ["number"]],
+  "7f5ef0f6ded1ffa7": "Pomiń i wyślij"
 }

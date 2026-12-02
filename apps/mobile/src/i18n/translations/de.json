@@ -14138,5 +14138,8 @@
   ],
   "7a101aceb8045610": [
     ["count", "plural", { "one": [["count"], " läuft"], "other": [["count"], " laufen"] }]
-  ]
+  ],
+  "5a880d5a7ba95979": "Komprimierung überspringen und senden",
+  "d2df20a7faeba496": ["Komprimierung überspringen und senden, eingereihte Nachricht ", ["number"]],
+  "7f5ef0f6ded1ffa7": "Überspringen & senden"
 }
