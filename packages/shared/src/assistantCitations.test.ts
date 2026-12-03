@@ -6,6 +6,7 @@ import {
   ASSISTANT_CITATION_MAX_TEXT_LENGTH,
   EnvironmentId,
   MessageId,
+  ProviderDriverKind,
   ThreadId,
   type AssistantCitation,
 } from "@t3tools/contracts";
@@ -15,6 +16,7 @@ import {
   collectAssistantCitations,
   expandAssistantCitationsForProvider,
   formatAssistantCitationHref,
+  isQuotableAssistantMessage,
   parseAssistantCitationHref,
   renderAssistantCitationsAsText,
   serializeAssistantCitation,
@@ -285,5 +287,19 @@ describe("assistant citation references", () => {
         "",
       ].join("\n"),
     );
+  });
+});
+
+describe("isQuotableAssistantMessage", () => {
+  it("does not offer quotes on Claude thinking shown as a reply", () => {
+    const ref = (driver: string, nativeId: string) => ({
+      driver: ProviderDriverKind.make(driver),
+      nativeId,
+      strength: "strong" as const,
+    });
+    expect(isQuotableAssistantMessage(ref("claudeAgent", "msg_01:thinking:1"))).toBe(false);
+    expect(isQuotableAssistantMessage(ref("claudeAgent", "6b1f0c2e-uuid"))).toBe(true);
+    expect(isQuotableAssistantMessage(ref("codex", "msg_01:thinking:1"))).toBe(true);
+    expect(isQuotableAssistantMessage(null)).toBe(true);
   });
 });
