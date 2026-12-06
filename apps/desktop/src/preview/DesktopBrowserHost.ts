@@ -211,6 +211,10 @@ export class DesktopBrowserHost extends Context.Service<
       readonly key: DesktopBrowserTabKey;
       readonly size: { readonly width: number; readonly height: number } | null;
     }>;
+    /** Tabs the server waits for this desktop to draw. */
+    readonly wanted: Stream.Stream<DesktopBrowserTabKey>;
+    /** How many tabs this desktop hosts, after each attach and detach. */
+    readonly hostedTabs: Stream.Stream<number>;
   }
 >()("@t3tools/desktop/preview/DesktopBrowserHost") {}
 
@@ -230,8 +234,11 @@ export const make = Effect.gen(function* () {
     readonly key: DesktopBrowserTabKey;
     readonly size: { readonly width: number; readonly height: number } | null;
   }>();
+  const wanted = yield* PubSub.unbounded<DesktopBrowserTabKey>();
+  const hostedTabs = yield* PubSub.unbounded<number>();
   const runFork = Effect.runForkWith(yield* Effect.context<never>());
   const tabs = new Map<string, AttachedTab>();
+  const publishHostedTabs = () => runFork(PubSub.publish(hostedTabs, tabs.size));
   /** Threads whose agent turn runs, by the server's account. */
   const agentTurns = new Set<string>();
   // Kept apart from attachment: the renderer can show a webview before its debugger attaches,
@@ -756,6 +763,7 @@ export const make = Effect.gen(function* () {
     const tab = tabs.get(id);
     if (!tab) return;
     tabs.delete(id);
+    publishHostedTabs();
     const announced = tab.stopWaiting === null;
     tab.stopWaiting?.();
     tab.relay = null;
@@ -831,6 +839,7 @@ export const make = Effect.gen(function* () {
       stopWaiting: null,
     };
     tabs.set(id, tab);
+    publishHostedTabs();
     debuggee.debugger.on("message", tab.onMessage);
     debuggee.webContents.on("did-navigate", tab.onNewDocument);
     const announce = () => {
@@ -912,6 +921,11 @@ export const make = Effect.gen(function* () {
         else endAgentTurn(command.value.threadId);
         return;
       }
+      if (command.value.type === "wanted") {
+        const { threadId, tabId } = command.value;
+        if (!tabs.has(keyOf(command.value))) runFork(PubSub.publish(wanted, { threadId, tabId }));
+        return;
+      }
       const tab = tabs.get(keyOf(command.value));
       if (!tab) return;
       if (command.value.type === "pointer") {
@@ -967,6 +981,8 @@ export const make = Effect.gen(function* () {
     pointers: Stream.fromPubSub(pointers),
     painting: Stream.fromPubSub(painting),
     viewerSizes: Stream.fromPubSub(viewerSizes),
+    wanted: Stream.fromPubSub(wanted),
+    hostedTabs: Stream.fromPubSub(hostedTabs),
     // Subscribes before announcing, so no attach falls between the two.
     events: Stream.unwrap(
       Effect.gen(function* () {
