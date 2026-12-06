@@ -12,6 +12,7 @@ import {
 } from "@t3tools/client-runtime/state/subagent-display";
 import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
 import {
+  BACKGROUND_COMMAND_REVEAL_MS,
   canBackgroundCommandItem,
   notificationChildThreadId,
 } from "@t3tools/client-runtime/state/thread-execution";
@@ -65,7 +66,7 @@ import { proposedPlanTitle, stripDisplayedPlanMarkdown } from "@t3tools/shared/p
 import { hostedThreadLink } from "@t3tools/shared/threadLinks";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { msg, plural, part } from "gt-i18n";
-import { createContext, memo, useContext, useRef, useState } from "react";
+import { createContext, memo, useContext, useEffect, useRef, useState } from "react";
 import { useSecondClock } from "../../lib/useSecondClock.ts";
 import { type StackNavigationProp, useNavigation } from "nitro-ui-navigation";
 import { Image, Text, View } from "nitro-ui-renderer";
@@ -995,8 +996,13 @@ function BackgroundCommandAction(props: {
     canBackgroundCommandItem(thread?.projection, props.itemId),
   );
   const [busy, setBusy] = useState(false);
+  const [revealed, setRevealed] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setRevealed(true), BACKGROUND_COMMAND_REVEAL_MS);
+    return () => clearTimeout(timer);
+  }, []);
 
-  if (!supported || !permitted || !eligible) return null;
+  if (!supported || !permitted || !eligible || !revealed) return null;
 
   const trigger = async () => {
     if (busy) return;
