@@ -2231,6 +2231,7 @@ export default function ChatView(props: ChatViewProps) {
     splitPanelTerminalStable,
     splitPanelTerminalVerticalStable,
     toggleTerminalVisibilityStable,
+    openTerminalAtFolderStable,
     shortcuts: terminalShortcuts,
   } = useChatTerminalActions({
     environmentId,
@@ -3774,6 +3775,7 @@ export default function ChatView(props: ChatViewProps) {
         availableEditors,
         pendingSurfaceIds: pendingFileSurfaceIds,
         onOpenFile: openFileSurfaceStable,
+        onOpenTerminalAtFolder: openTerminalAtFolderStable,
         onAttachFile: canAttachPreviewFile ? onAttachPreviewFile : undefined,
         onPendingChange: handleFilePendingChangeStable,
       }}
