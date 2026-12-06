@@ -1952,6 +1952,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     Boolean(firstIssue) && !rowLayout.hidden.some((token) => token.id === "issues");
   const slimAccessibilityActions = useMemo(
     () => [
+      ...(folderRow === "two-line" && prBadgeLabel && !props.preview
+        ? [{ name: "openPullRequests", label: prBadgeLabel }]
+        : []),
       ...(showsSlimIssues && issueBadgeLabel && !props.preview
         ? [{ name: "openIssues", label: issueBadgeLabel }]
         : []),
@@ -1961,11 +1964,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       ...(hostPressure ? [{ name: "hostPressure", label: hostPressure.title }] : []),
     ],
     [
+      folderRow,
       gt,
       hostPressure,
       inFolder,
       issueBadgeLabel,
       pendingSync,
+      prBadgeLabel,
       props.preview,
       showsSlimIssues,
       showsWoke,
@@ -2020,6 +2025,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         accessibilityState={{ selected }}
         accessibilityActions={slimAccessibilityActions}
         onAccessibilityAction={(event) => {
+          if (event.nativeEvent.actionName === "openPullRequests") handleOpenPullRequests();
           if (event.nativeEvent.actionName === "openIssues") handleOpenIssues();
           if (event.nativeEvent.actionName === "dismissWoke") handleAcknowledgeWoke();
           if (event.nativeEvent.actionName === "hostPressure" && hostPressure) {
@@ -2034,11 +2040,41 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         style={rowAppearance.style}
       >
         {folderRow === "two-line" ? (
-          <View className={cn("min-h-[44px] py-2", sidebarPane && "px-3", "pl-[18px]")}>
+          <View
+            className={cn(
+              "min-h-[44px] py-2",
+              sidebarPane
+                ? THREAD_LIST_V2_SIDEBAR_FOLDER_ROW_CONTENT_CLASS_NAME
+                : THREAD_LIST_V2_FOLDER_ROW_CONTENT_CLASS_NAME,
+              fadeCard && "opacity-55",
+            )}
+          >
             <ThreadRowLines
               content={rowItemContent}
               layout={TWO_LINE_FOLDER_ROW_LAYOUT}
+              error={
+                showsError
+                  ? {
+                      text: thread.runtime?.lastError ?? "",
+                      className: selected
+                        ? selectedThreadRowColors.mutedForegroundClassName
+                        : status === "limited"
+                          ? "text-warning-foreground"
+                          : "text-danger-foreground",
+                    }
+                  : null
+              }
               status={statusNode}
+              belowTitle={
+                props.searchMatch ? (
+                  <ThreadSearchMatchExcerpt
+                    sidebar={sidebarPane}
+                    match={props.searchMatch}
+                    query={props.searchQuery ?? ""}
+                    selected={selected}
+                  />
+                ) : null
+              }
               topTrailing={
                 hasTopTrailing ? (
                   <>

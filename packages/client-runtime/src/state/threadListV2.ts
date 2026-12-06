@@ -687,6 +687,7 @@ export function buildThreadListV2ListItems<P extends ThreadListPendingTask>(inpu
   readonly items: ReadonlyArray<ThreadListV2Item>;
   readonly pendingTasks: ReadonlyArray<P>;
   readonly projectFolders?: ThreadListV2Layout["projectFolders"];
+  readonly projectFoldersMultiline?: boolean;
   readonly workingCount?: number;
   readonly workingShelfExpanded?: boolean;
   readonly workingShelfHeaderIndex?: number | null;
@@ -725,6 +726,9 @@ export function buildThreadListV2ListItems<P extends ThreadListPendingTask>(inpu
     return {
       type: "v2-thread",
       key: `v2-thread:${item.thread.environmentId}:${item.thread.id}`,
+      ...(item.variant === "folder" && input.projectFoldersMultiline === true
+        ? { folderRow: "two-line" as const }
+        : {}),
       item,
       snoozeWakeLabelText,
       timeLabel: resolveThreadListV2ItemTimeLabel(item, snoozeWakeLabelText !== undefined, resolve),
