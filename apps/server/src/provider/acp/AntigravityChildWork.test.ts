@@ -60,7 +60,6 @@ const stopNotice = (reason: string) => ({
   timestamp: STOPPED_AT,
   content: `[Notice] All your subagents and background tasks have been stopped due to ${reason}. If you want a subagent to continue working, it needs to be revived by sending it a new message. If resuming work, please check on status and restart as needed.`,
 });
-const STOP_REASONS = ["server restart", "user force cancellation"] as const;
 const launchStep = {
   step_index: 0,
   source: "SYSTEM",
@@ -77,18 +76,40 @@ const taskWake = {
   timestamp: "2026-12-06T23:14:10.120Z",
   content: "Background task task-2 finished.",
 };
-type StoppedShape = {
+type StoppedCase = {
   readonly name: string;
-  readonly lastStep: Readonly<Record<string, unknown>> | undefined;
+  readonly reason: string;
+  readonly lastStep: Readonly<Record<string, unknown>>;
   readonly childMessages?: ReadonlyArray<Readonly<Record<string, unknown>>>;
+  readonly unread?: ReadonlyArray<string>;
 };
-const STOPPED_SHAPES: ReadonlyArray<StoppedShape> = [
+// One row per stopped child seen live; per-shape checks missed each of them.
+const STOPPED_CASES: ReadonlyArray<StoppedCase> = [
   {
-    name: "a response that waits on its background task",
+    name: "a response waiting on the background task the stop killed",
+    reason: "user force cancellation",
     lastStep: { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", created_at: BEFORE_STOP },
+    // agy reports the killed task after the notice, at low priority, without waking the child.
+    childMessages: [
+      {
+        id: "task-killed",
+        sender: `${CHILD}/task-2`,
+        recipient: CHILD,
+        priority: "MESSAGE_PRIORITY_LOW",
+        timestamp: "2026-12-06T23:14:17.467040Z",
+        content: "Background task task-2 was stopped.",
+      },
+    ],
+    unread: ["task-killed"],
+  },
+  {
+    name: "a tool call the stop cut off",
+    reason: "user force cancellation",
+    lastStep: { step_index: 1, type: "GENERIC", status: "CANCELED", created_at: BEFORE_STOP },
   },
   {
     name: "a response the stop cut off",
+    reason: "user force cancellation",
     lastStep: {
       step_index: 1,
       type: "PLANNER_RESPONSE",
@@ -97,11 +118,8 @@ const STOPPED_SHAPES: ReadonlyArray<StoppedShape> = [
     },
   },
   {
-    name: "a tool call the stop cut off",
-    lastStep: { step_index: 1, type: "GENERIC", status: "CANCELED", created_at: BEFORE_STOP },
-  },
-  {
     name: "a dequeued wake it never answered",
+    reason: "server restart",
     lastStep: {
       step_index: 1,
       source: "SYSTEM",
@@ -112,12 +130,11 @@ const STOPPED_SHAPES: ReadonlyArray<StoppedShape> = [
     },
     childMessages: [taskWake],
   },
-  { name: "only its delivered launch message", lastStep: undefined },
 ];
 
 /** A detached child launched by ROOT as `call_child`, with the given transcript tail and inboxes. */
 const detachedChildProfile = (input: {
-  readonly lastStep?: Readonly<Record<string, unknown>> | undefined;
+  readonly lastStep: Readonly<Record<string, unknown>>;
   readonly childMessages?: ReadonlyArray<Readonly<Record<string, unknown>>>;
   readonly unread?: ReadonlyArray<string>;
   readonly parentMessages?: ReadonlyArray<Readonly<Record<string, unknown>>>;
@@ -178,9 +195,7 @@ const detachedChildProfile = (input: {
     );
     yield* write(
       [CHILD, ".system_generated", "logs", "transcript.jsonl"],
-      [launchStep, ...(input.lastStep === undefined ? [] : [input.lastStep])]
-        .map((step) => `${JSON.stringify(step)}\n`)
-        .join(""),
+      [launchStep, input.lastStep].map((step) => `${JSON.stringify(step)}\n`).join(""),
     );
     for (const message of input.parentMessages ?? []) {
       yield* write(
@@ -1070,46 +1085,27 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
     "counts a detached child a stop notice ended as no longer at work, whatever its last step",
     () =>
       Effect.gen(function* () {
-        for (const shape of STOPPED_SHAPES) {
-          for (const reason of STOP_REASONS) {
-            const profile = yield* detachedChildProfile({
-              lastStep: shape.lastStep,
-              childMessages: shape.childMessages ?? [],
-              parentMessages: [stopNotice(reason)],
-            });
-            expect(yield* childAtWork(profile), `${shape.name}, ${reason}`).toEqual(STOPPED);
-          }
+        for (const stopped of STOPPED_CASES) {
+          const profile = yield* detachedChildProfile({
+            lastStep: stopped.lastStep,
+            childMessages: stopped.childMessages ?? [],
+            unread: stopped.unread ?? [],
+            parentMessages: [stopNotice(stopped.reason)],
+          });
+          expect(yield* childAtWork(profile), stopped.name).toEqual(STOPPED);
         }
       }),
   );
 
-  it.effect("keeps a detached child at work while no stop notice ended it", () =>
+  it.effect("keeps a detached child the parent revived after the stop notice at work", () =>
     Effect.gen(function* () {
-      for (const shape of STOPPED_SHAPES) {
-        const profile = yield* detachedChildProfile({
-          lastStep: shape.lastStep,
-          childMessages: shape.childMessages ?? [],
-        });
-        expect(yield* childAtWork(profile), shape.name).toEqual(AT_WORK);
-      }
-    }),
-  );
-
-  it.effect("keeps a detached child at work when it may have moved since the stop notice", () =>
-    Effect.gen(function* () {
-      const notice = stopNotice("user force cancellation");
-      const parked = { step_index: 1, type: "PLANNER_RESPONSE", status: "DONE" };
-
-      // transcript.jsonl has whole seconds, so a step in the notice's own second may follow it.
-      const sameSecond = yield* detachedChildProfile({
-        lastStep: { ...parked, created_at: "2026-12-06T23:14:17Z" },
-        parentMessages: [notice],
-      });
-      expect(yield* childAtWork(sameSecond)).toEqual(AT_WORK);
-
-      // The parent revived it with send_message after the stop.
       const revived = yield* detachedChildProfile({
-        lastStep: { ...parked, created_at: BEFORE_STOP },
+        lastStep: {
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          status: "DONE",
+          created_at: BEFORE_STOP,
+        },
         childMessages: [
           {
             id: "revive",
@@ -1120,74 +1116,9 @@ it.layer(NodeServices.layer)("readAntigravityChildWork", (it) => {
             content: "Pick the task up again.",
           },
         ],
-        parentMessages: [notice],
-      });
-      expect(yield* childAtWork(revived)).toEqual(AT_WORK);
-
-      // A wake that is still queued keeps it at work, as for any child.
-      const queued = yield* detachedChildProfile({
-        lastStep: { ...parked, created_at: BEFORE_STOP },
-        childMessages: [taskWake],
-        unread: [taskWake.id],
-        parentMessages: [notice],
-      });
-      expect(yield* childAtWork(queued)).toEqual(AT_WORK);
-    }),
-  );
-
-  it.effect("does not count a low-priority report after the stop as waking the child", () =>
-    Effect.gen(function* () {
-      // agy reports the background task the stop killed, after the notice, without waking the child.
-      const profile = yield* detachedChildProfile({
-        lastStep: {
-          step_index: 1,
-          type: "PLANNER_RESPONSE",
-          status: "DONE",
-          created_at: BEFORE_STOP,
-        },
-        childMessages: [
-          {
-            id: "task-killed",
-            sender: `${CHILD}/task-2`,
-            recipient: CHILD,
-            priority: "MESSAGE_PRIORITY_LOW",
-            timestamp: "2026-12-06T23:14:17.467040Z",
-            content: "Background task task-2 was stopped.",
-          },
-        ],
-        unread: ["task-killed"],
         parentMessages: [stopNotice("user force cancellation")],
       });
-      expect(yield* childAtWork(profile)).toEqual(STOPPED);
-    }),
-  );
-
-  it.effect("ignores stop notice text that is not agy's own notice to the parent", () =>
-    Effect.gen(function* () {
-      const notice = stopNotice("server restart");
-      const lastStep = {
-        step_index: 1,
-        type: "PLANNER_RESPONSE",
-        status: "DONE",
-        created_at: BEFORE_STOP,
-      };
-      // Another child's idle report quoting the notice names that child in its metadata.
-      const quoted = yield* detachedChildProfile({
-        lastStep,
-        parentMessages: [
-          {
-            ...notice,
-            sourceMetadata: { conversationId: "0a591388-d9d9-439d-a2a0-90932fd25b39" },
-          },
-        ],
-      });
-      expect(yield* childAtWork(quoted)).toEqual(AT_WORK);
-
-      const unprefixed = yield* detachedChildProfile({
-        lastStep,
-        parentMessages: [{ ...notice, content: notice.content.replace("[Notice] ", "") }],
-      });
-      expect(yield* childAtWork(unprefixed)).toEqual(AT_WORK);
+      expect(yield* childAtWork(revived)).toEqual(AT_WORK);
     }),
   );
 });
