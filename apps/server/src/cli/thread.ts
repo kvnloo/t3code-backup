@@ -3,6 +3,7 @@ import {
   OrchestratorMcpFailure,
   OrchestratorMcpThreadListResult,
   OrchestratorMcpThreadReadResult,
+  OrchestratorMcpThreadSendMode,
   OrchestratorMcpThreadSendResult,
   OrchestratorMcpThreadWaitResult,
   ProjectId,
@@ -791,10 +792,28 @@ const finishRun = Effect.fn("cli.thread.finishRun")(function* (
     readonly runId: RunId;
     readonly json: boolean;
     readonly followWakes: boolean;
+    /** A steer the run ended without reading moves to a new run; follow the message there. */
+    readonly steerMessageId?: OrchestratorMcpThreadSendResult["messageId"];
   },
 ) {
-  const outcome = yield* waitForRun(tools, input.threadId, input.runId, input.followWakes);
-  const runId = outcome.type === "ended" ? (outcome.runId ?? input.runId) : input.runId;
+  let waitedRunId = input.runId;
+  let outcome = yield* waitForRun(tools, input.threadId, waitedRunId, input.followWakes);
+  while (input.steerMessageId !== undefined && outcome.type === "ended") {
+    const { items } = yield* readTimeline(tools, input.threadId, "messages");
+    const holder = items.findLast(
+      (item) => item.type === "user_message" && item.messageId === input.steerMessageId,
+    )?.runId;
+    if (
+      holder === undefined ||
+      holder === null ||
+      holder === waitedRunId ||
+      holder === outcome.runId
+    )
+      break;
+    waitedRunId = holder;
+    outcome = yield* waitForRun(tools, input.threadId, waitedRunId, input.followWakes);
+  }
+  const runId = outcome.type === "ended" ? (outcome.runId ?? waitedRunId) : waitedRunId;
   const status = outcome.type === "ended" ? outcome.status : "waiting";
   const reply =
     status === "completed"
@@ -1100,9 +1119,9 @@ const threadSendCommand = Command.make("send", {
   ...projectLocationFlags,
   thread: threadArgument,
   message: messageArgument,
-  mode: Flag.Literals("mode", ["queue", "steer", "restart", "auto"]).pipe(
+  mode: Flag.Literals("mode", OrchestratorMcpThreadSendMode.literals).pipe(
     Flag.withDescription(
-      "queue: run it as the next turn. steer: add it to the running turn. restart: stop the running turn and restart it with this message. auto: start an idle thread, else steer.",
+      "queue: run it as the next turn. steer: add it to the running turn. restart: stop the running turn and restart it with this message. auto: start an idle thread, else steer. With --output-schema, auto queues on a busy thread.",
     ),
     Flag.withDefault("queue"),
   ),
@@ -1129,7 +1148,7 @@ const threadSendCommand = Command.make("send", {
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
           // A steer or restart needs a running turn, so the thread is never idle then.
-          const followWakes =
+          const wasIdle =
             flags.wait && (mode === "queue" || mode === "auto")
               ? yield* threadIsIdle(tools, threadId)
               : false;
@@ -1139,11 +1158,14 @@ const threadSendCommand = Command.make("send", {
             OrchestratorMcpThreadSendResult,
           );
           if (flags.wait) {
+            const steered = sent.delivery === "steered";
             return yield* finishRun(tools, {
               threadId,
               runId: sent.runId,
               json: flags.json,
-              followWakes,
+              // Auto steers into a turn another client started after the idle check.
+              followWakes: wasIdle && !steered,
+              ...(steered ? { steerMessageId: sent.messageId } : {}),
             });
           }
           yield* flags.json ? printJson(sent) : Console.log(SEND_DELIVERY_TEXT[sent.delivery]);
