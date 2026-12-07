@@ -1089,19 +1089,38 @@ const threadStartCommand = Command.make("start", {
   ),
 );
 
+const SEND_DELIVERY_TEXT = {
+  started: "Started.",
+  queued: "Queued.",
+  steered: "Steered.",
+  restarted: "Restarted.",
+} as const satisfies Record<OrchestratorMcpThreadSendResult["delivery"], string>;
+
 const threadSendCommand = Command.make("send", {
   ...projectLocationFlags,
   thread: threadArgument,
   message: messageArgument,
+  mode: Flag.Literals("mode", ["queue", "steer", "restart", "auto"]).pipe(
+    Flag.withDescription(
+      "queue: run it as the next turn. steer: add it to the running turn. restart: stop the running turn and restart it with this message. auto: start an idle thread, else steer.",
+    ),
+    Flag.withDefault("queue"),
+  ),
   outputSchema: outputSchemaFlag,
   wait: waitFlag,
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
-    "Send a message to a thread. A busy thread gets it as its next turn; nothing is interrupted.",
+    "Send a message to a thread. By default a busy thread gets it as its next turn; --mode steer or restart joins or interrupts the running turn.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
+      const { mode } = flags;
+      if ((mode === "steer" || mode === "restart") && Option.isSome(flags.outputSchema)) {
+        return yield* new ThreadUsageError({
+          detail: `--output-schema starts a new turn, so it cannot go with --mode ${mode}.`,
+        });
+      }
       const threadId = yield* decodeThreadId(flags.thread);
       const message = yield* readMessageArgument(flags.message);
       const output = yield* readOutputSchema(flags.outputSchema);
@@ -1109,10 +1128,14 @@ const threadSendCommand = Command.make("send", {
         flags,
         Effect.fn("cli.thread.send")(function* (tools) {
           // Work already running when this is sent is not this message's to wait for.
-          const followWakes = flags.wait ? yield* threadIsIdle(tools, threadId) : false;
+          // A steer or restart needs a running turn, so the thread is never idle then.
+          const followWakes =
+            flags.wait && (mode === "queue" || mode === "auto")
+              ? yield* threadIsIdle(tools, threadId)
+              : false;
           const sent = yield* tools.call(
             "t3_thread_send",
-            { threadId, message, mode: "queue", ...output },
+            { threadId, message, mode, ...output },
             OrchestratorMcpThreadSendResult,
           );
           if (flags.wait) {
@@ -1123,9 +1146,7 @@ const threadSendCommand = Command.make("send", {
               followWakes,
             });
           }
-          yield* flags.json
-            ? printJson(sent)
-            : Console.log(sent.delivery === "queued" ? "Queued." : "Sent.");
+          yield* flags.json ? printJson(sent) : Console.log(SEND_DELIVERY_TEXT[sent.delivery]);
         }),
       );
     }).pipe(reportThreadErrors),
