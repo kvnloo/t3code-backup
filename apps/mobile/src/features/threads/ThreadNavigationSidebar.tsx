@@ -77,6 +77,7 @@ import { useFabScroll } from "../home/FabScrollContext";
 import { WorkspaceListHeader } from "../layout/workspace/WorkspaceListHeader";
 import { WorkspaceSidebarColumn } from "../layout/workspace/WorkspaceSidebarColumn";
 import { useThreadFolderRowLayout, useThreadRowLayout } from "./thread-row-layout";
+import { useWorkspaceCompose } from "../layout/workspace/useWorkspaceCompose";
 import {
   renderThreadListV2ProjectFolderRow,
   ThreadListV2PendingRow,
@@ -155,6 +156,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
   const searchHistory = useThreadSearchHistory(props.onSearchQueryChange);
   const rowLayout = useThreadRowLayout();
   const folderRowLayout = useThreadFolderRowLayout();
+  const compose = useWorkspaceCompose();
   const messages = useMessages();
   const floatingTabsEnabled = useAndroidFloatingTabs();
   const { themeVariables: materialTheme } = useAppearancePreferences();
@@ -572,11 +574,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
             projectIconFallbacks={projectIconFallbacksByKey.get(scopeKey)}
             providerInstance={resolveProviderInstance(thread)}
             providers={providersByEnvironmentId.get(thread.environmentId)}
-            environmentLabel={
-              environmentLabelsById.size > 1
-                ? (environmentLabelsById.get(thread.environmentId) ?? null)
-                : null
-            }
+            environmentLabel={environmentLabelsById.get(thread.environmentId) ?? null}
             environmentMachine={machineByEnvironmentId.get(thread.environmentId)}
             searchMatch={
               // Only rows listed for their messages show one and open at it.
@@ -692,6 +690,7 @@ function ThreadNavigationSidebarPane(props: ThreadNavigationSidebarProps) {
       accessibilityLabel={gt`${{ appName: "T3 Code" }}, Threads`}
       onOpenEnvironments={props.onOpenEnvironmentSettings}
       onOpenSettings={props.onOpenSettings}
+      onNewThread={compose?.onPress}
       search={{
         value: props.searchQuery,
         onChangeText: props.onSearchQueryChange,

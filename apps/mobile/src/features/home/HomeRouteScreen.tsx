@@ -183,6 +183,7 @@ export function HomeRouteScreen() {
         <WorkspaceListHeader
           accessibilityLabel={gt`T3 Code, Threads`}
           onOpenEnvironments={() => openSettings(navigation, "SettingsEnvironments")}
+          onNewThread={startNewTask}
           search={{
             value: searchQuery,
             onChangeText: setSearchQuery,
