@@ -400,6 +400,14 @@ describe("scoreThreadSearch beyond Latin text and titles", () => {
     expect(search("resume layout", thread(`Fix ${nfdResume} layout`))?.quality).toBe(1.25);
     expect(search("my cafe", thread("My cafe\u0301"))?.quality).toBe(1.5);
     expect(search("pi docs", thread("Add API docs", { projectTitle: "pi" }))?.quality).toBe(0.875);
+    const typo = (query: string, title: string) =>
+      scoreThreadSearch(foldSearchQuery(query), thread(title), NOW, { typos: true });
+    expect(typo("resuem", nfdResume)).toMatchObject({
+      quality: 0.45,
+      ranges: [{ start: 0, end: 8 }],
+    });
+    expect(typo("edietur", "e\u0301diteur")?.ranges).toEqual([{ start: 0, end: 8 }]);
+    expect(typo("cfae", "Cafe\u0301")?.ranges).toEqual([{ start: 0, end: 5 }]);
   });
 });
 
