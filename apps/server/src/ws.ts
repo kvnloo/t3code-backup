@@ -2535,6 +2535,7 @@ export const layerWsRpc = (
           threadLinkMetadata: true,
           shellOlderSettled: true,
           canTrash: yield* workspaceTrash.canTrash,
+          fileManagement: true,
           threadResumeCompletionMarker: true,
           threadSnapshotPagination: true,
           threadFind: true,
