@@ -13076,5 +13076,83 @@
   "58e50732a57c3e94": "T3 Connect에서 로그아웃하거나 계정을 전환하면 제거됩니다.",
   "5a6ecd53c23f1ef1": [["address"], " · 직접 페어링됨"],
   "d26940b4c84bc412": "직접 페어링하지 못했습니다",
-  "cf60d69dc03bf548": "페어링 중에 이 경로가 변경되거나 삭제되었습니다."
+  "cf60d69dc03bf548": "페어링 중에 이 경로가 변경되거나 삭제되었습니다.",
+  "84b62d969ad8102a": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["컴퓨터 제어 ", ["count"], "번 사용함"]
+      }
+    ]
+  ],
+  "3367ba3a1439e17b": [
+    [
+      "count",
+      "plural",
+      {
+        "other": ["컴퓨터 제어 사용 ", ["count"], "회 시도함"]
+      }
+    ]
+  ],
+  "7c15ab8d94cfc3a4": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "컴퓨터 액세스 확인 완료",
+        "declined": "컴퓨터 액세스 확인 거부됨",
+        "failed": "컴퓨터 액세스 확인 실패",
+        "inProgress": "컴퓨터 액세스 확인 중",
+        "other": "컴퓨터 액세스 확인 중",
+        "stopped": "컴퓨터 액세스 확인 중지됨"
+      }
+    ]
+  ],
+  "348578075e2aa888": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Mac 앱 읽기 완료",
+        "declined": "Mac 앱 읽기 거부됨",
+        "failed": "Mac 앱 읽기 실패",
+        "inProgress": "Mac 앱 읽는 중",
+        "other": "Mac 앱 읽는 중",
+        "stopped": "Mac 앱 읽기 중지됨"
+      }
+    ]
+  ],
+  "cf3f7996960323b8": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Mac 앱 사용 완료",
+        "declined": "Mac 앱 사용 거부됨",
+        "failed": "Mac 앱 사용 실패",
+        "inProgress": "Mac 앱 사용 중",
+        "other": "Mac 앱 사용 중",
+        "stopped": "Mac 앱 사용 중지됨"
+      }
+    ]
+  ],
+  "47f8ef2adb6f9c6d": [
+    [
+      "status",
+      "select",
+      {
+        "completed": "Mac 앱 열기 완료",
+        "declined": "Mac 앱 열기 거부됨",
+        "failed": "Mac 앱 열기 실패",
+        "inProgress": "Mac 앱 여는 중",
+        "other": "Mac 앱 여는 중",
+        "stopped": "Mac 앱 열기 중지됨"
+      }
+    ]
+  ],
+  "9cf28c0eb4d87302": "컴퓨터 액세스 확인",
+  "bda9f19d146fc4d1": "Mac 앱 읽기",
+  "e59697563e24bb0f": "Mac 앱 사용",
+  "d1f938fc0cedf9ae": "Mac 앱 열기"
 }
