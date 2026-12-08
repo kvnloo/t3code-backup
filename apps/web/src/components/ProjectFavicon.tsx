@@ -3,7 +3,8 @@ import {
   getProjectFaviconResourceKey,
   isProjectFaviconFallbackUrl,
 } from "@t3tools/shared/projectFavicon";
-import { FolderCodeIcon } from "lucide-react";
+import type { ThreadGroup } from "@t3tools/contracts";
+import { FolderCodeIcon, ListTreeIcon } from "lucide-react";
 import type { ComponentType } from "react";
 import { createElement, lazy, Suspense, useState } from "react";
 import { useAtomValue } from "@effect/atom-react";
@@ -14,10 +15,14 @@ import { ProjectMonogram } from "./ProjectMonogram";
 import { cn } from "~/lib/utils";
 
 // All lucide icons load as one chunk, only once a project uses a lucide override.
-const LucideProjectIcon = lazy(() =>
+export const LucideProjectIcon = lazy(() =>
   import("../lib/lucideIconByName").then(({ lucideIconByName }) => ({
-    default: function LucideProjectIcon(props: { name: string; className: string }) {
-      return createElement(lucideIconByName(props.name) ?? FolderCodeIcon, {
+    default: function LucideProjectIcon(props: {
+      name: string;
+      className: string;
+      fallback?: ComponentType<{ className?: string }>;
+    }) {
+      return createElement(lucideIconByName(props.name) ?? props.fallback ?? FolderCodeIcon, {
         className: props.className,
       });
     },
@@ -227,5 +232,18 @@ function ProjectFaviconImage({
         />
       ) : null}
     </>
+  );
+}
+
+export function ThreadGroupIcon(props: { icon: ThreadGroup["icon"]; className: string }) {
+  if (!props.icon) return <ListTreeIcon className={props.className} />;
+  return (
+    <Suspense fallback={<ListTreeIcon className={props.className} />}>
+      <LucideProjectIcon
+        name={props.icon.name}
+        fallback={ListTreeIcon}
+        className={cn(props.className, projectIconColorClassName(props.icon.color))}
+      />
+    </Suspense>
   );
 }
