@@ -7,6 +7,7 @@ import {
   type ThreadGroup,
   type ThreadId,
 } from "@t3tools/contracts";
+import type { ThreadTitleTopicGroup } from "@t3tools/provider-core/server/textGeneration";
 import { isTemporaryWorktreeBranch } from "@t3tools/shared/git";
 import { threadMatchesGroupRule } from "@t3tools/shared/threadGroupRule";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
@@ -22,9 +23,21 @@ import { forkParked } from "../serverActivation.ts";
 import * as Orchestrator from "./Orchestrator.ts";
 import { handPlaced, listedOnItsOwn } from "./threadGroups.ts";
 
+const TOPIC_EXAMPLES = 5;
+const TOPIC_CANDIDATES = 20;
+
+/** The topic group a thread's title request chose, or none. */
+export interface TopicChoice {
+  readonly threadId: ThreadId;
+  readonly requestId: string;
+  readonly groupId: string | null;
+}
+
 type RuleSubject = Pick<
   OrchestrationV2AppThread,
   | "id"
+  | "projectId"
+  | "title"
   | "branch"
   | "worktreePath"
   | "group"
@@ -44,62 +57,146 @@ export class ThreadGroupRules extends Context.Service<
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
     /** Files one thread, or moves a rule-filed one out. `refileOnly` leaves an ungrouped one. */
     readonly fileThread: (threadId: ThreadId, refileOnly?: boolean) => Effect.Effect<void>;
+    /** Topic groups an ungrouped thread may join, for its title call. Empty when it can join none. */
+    readonly topicCandidates: (
+      thread: RuleSubject,
+    ) => Effect.Effect<ReadonlyArray<ThreadTitleTopicGroup>>;
+    /**
+     * Files a thread into the topic group its title request chose, while that request is still
+     * pending and the thread is active and ungrouped. Call it before completing the request.
+     */
+    readonly fileByTopic: (choice: TopicChoice) => Effect.Effect<void>;
   }
 >()("t3/orchestration-v2/ThreadGroupRules") {}
 
 const make = Effect.gen(function* () {
   const engine = yield* Orchestrator.OrchestratorV2;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  // Held while a thread is read and filed, so the rule filer and the topic filer never race.
+  const threadLocks = yield* KeyedLock.make<ThreadId>();
 
-  /** Each rule group on this machine's active threads, its most recently active copy first. */
-  const ruleGroups = Effect.fnUntraced(function* () {
+  /**
+   * Each rule group on this machine's active threads, its most recently active copy first, with the
+   * titles of its members in `projectId`.
+   */
+  const ruleGroups = Effect.fnUntraced(function* (projectId?: RuleSubject["projectId"]) {
     const { threads } = yield* engine.getShellSnapshot({ location: "active" });
-    const newest = new Map<string, { group: ThreadGroup; at: number }>();
+    const newest = new Map<string, { group: ThreadGroup; at: number; titles: string[] }>();
     for (const thread of threads) {
       if (!thread.group?.rule) continue;
       const at = DateTime.toEpochMillis(thread.updatedAt);
-      if ((newest.get(thread.group.id)?.at ?? -1) < at) {
+      const entry = newest.get(thread.group.id);
+      const titles = thread.projectId === projectId ? [thread.title] : [];
+      if (entry === undefined || entry.at < at) {
         newest.set(thread.group.id, {
           group: { ...handPlaced(thread.group), rule: thread.group.rule },
           at,
+          titles: [...(entry?.titles ?? []), ...titles],
         });
+      } else {
+        entry.titles.push(...titles);
       }
     }
-    return [...newest.values()].toSorted((a, b) => b.at - a.at).map(({ group }) => group);
+    return [...newest.values()].toSorted((a, b) => b.at - a.at);
   });
+
+  // An agent's launch puts the thread in its group, which refuses a thread filed first.
+  const filingEnabled = (thread: RuleSubject) =>
+    serverSettings.getSettings.pipe(
+      Effect.map(
+        (settings) =>
+          settings.threadGroupsEnabled && listedOnItsOwn(thread) && thread.createdBy !== "agent",
+      ),
+    );
+
+  const setGroup = (thread: RuleSubject, group: ThreadGroup | null, byTopic = false) =>
+    engine.dispatch({
+      type: "thread.group.set",
+      commandId: CommandId.make(`server:group-rule:${NodeCrypto.randomUUID()}`),
+      threadId: thread.id,
+      group,
+      expectedGroup: thread.group ?? null,
+      byRule: true,
+      ...(byTopic ? { byTopic } : {}),
+      ...(group?.rule ? { rule: group.rule } : {}),
+    });
+
+  const topicCandidates: ThreadGroupRules["Service"]["topicCandidates"] = Effect.fn(
+    "ThreadGroupRules.topicCandidates",
+  )(
+    function* (thread) {
+      if (thread.group || !(yield* filingEnabled(thread))) return [];
+      // Titles from other projects stay out of this project's title call.
+      return (yield* ruleGroups(thread.projectId))
+        .filter(({ group }) => group.rule?.topic === true)
+        .slice(0, TOPIC_CANDIDATES)
+        .map(({ group, titles }) => ({
+          id: group.id,
+          name: group.name,
+          examples: titles.slice(0, TOPIC_EXAMPLES),
+        }));
+    },
+    (effect) => effect.pipe(Effect.orElseSucceed(() => [])),
+  );
+
+  const fileByTopic: ThreadGroupRules["Service"]["fileByTopic"] = Effect.fn(
+    "ThreadGroupRules.fileByTopic",
+  )(
+    function* ({ threadId, requestId, groupId }) {
+      if (groupId === null) return;
+      yield* threadLocks.withLock(
+        threadId,
+        Effect.gen(function* () {
+          const thread = yield* engine.getThreadShell(threadId);
+          if (
+            thread === null ||
+            thread.deletedAt !== null ||
+            thread.archivedAt !== null ||
+            thread.group ||
+            thread.titleRegeneration?.requestId !== requestId ||
+            !(yield* filingEnabled(thread))
+          ) {
+            return;
+          }
+          const target = (yield* ruleGroups()).find(
+            ({ group }) => group.id === groupId && group.rule?.topic === true,
+          );
+          // expectedGroup null refuses the move if a hand placement lands after this read.
+          if (target !== undefined) yield* setGroup(thread, target.group, true);
+        }),
+      );
+    },
+    (effect, { threadId }) =>
+      effect.pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("filing a thread by topic failed", { threadId, cause }),
+        ),
+      ),
+  );
 
   const fileThread: ThreadGroupRules["Service"]["fileThread"] = Effect.fn(
     "ThreadGroupRules.fileThread",
   )(
     function* (threadId, refileOnly = false) {
-      if (!(yield* serverSettings.getSettings).threadGroupsEnabled) return;
       const thread = yield* engine.getThreadShell(threadId);
-      // An agent's launch puts the thread in its group, which refuses a thread filed first.
       if (
         thread === null ||
         thread.archivedAt !== null ||
         thread.deletedAt !== null ||
-        !listedOnItsOwn(thread) ||
-        thread.createdBy === "agent"
+        !(yield* filingEnabled(thread))
       ) {
         return;
       }
       const current = thread.group ?? null;
       if (current === null ? refileOnly : current.filedBy !== "rule") return;
       if (current !== null && threadMatchesGroupRule(current.rule, thread)) return;
-      const target = (yield* ruleGroups()).find((group) =>
+      // A topic-filed thread never matched the globs, and stays until the user moves it.
+      if (current?.filedByTopic === true) return;
+      const target = (yield* ruleGroups()).find(({ group }) =>
         threadMatchesGroupRule(group.rule, thread),
       );
       if (target === undefined && current === null) return;
-      yield* engine.dispatch({
-        type: "thread.group.set",
-        commandId: CommandId.make(`server:group-rule:${NodeCrypto.randomUUID()}`),
-        threadId: thread.id,
-        group: target ?? null,
-        expectedGroup: current,
-        byRule: true,
-        ...(target?.rule ? { rule: target.rule } : {}),
-      });
+      yield* setGroup(thread, target?.group ?? null);
     },
     (effect, threadId) =>
       effect.pipe(
@@ -178,7 +275,10 @@ const make = Effect.gen(function* () {
           // be one the user took out. Later changes only recheck threads a rule filed.
           return reactions.run(
             thread.id,
-            fileThread(thread.id, event.type !== "thread.created" && wasNamed),
+            threadLocks.withLock(
+              thread.id,
+              fileThread(thread.id, event.type !== "thread.created" && wasNamed),
+            ),
           );
         }).pipe(
           Effect.catchCause((cause) =>
@@ -189,7 +289,7 @@ const make = Effect.gen(function* () {
     },
   );
 
-  return { start, fileThread } satisfies ThreadGroupRules["Service"];
+  return { start, fileThread, topicCandidates, fileByTopic } satisfies ThreadGroupRules["Service"];
 });
 
 export const layer = Layer.effect(ThreadGroupRules, make);
