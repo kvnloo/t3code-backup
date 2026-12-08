@@ -21,6 +21,7 @@ import {
   OrchestrationV2ForceStopThreadError,
   type OrchestrationV2ForceStopThreadInput,
   type OrchestrationV2ForceStopThreadResult,
+  type OrchestrationV2SetGroupRuleInput,
   type ModelSelection,
   type OrchestrationV2Actor,
   type OrchestrationV2Command,
@@ -57,6 +58,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Random from "effect/Random";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -82,6 +84,7 @@ import * as LegacyV1ThreadImporter from "./legacy/LegacyV1ThreadImporter.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import { checkOutput, outputRequestProblem } from "./runOutput.ts";
+import { handPlaced } from "./threadGroups.ts";
 import { routineSpan } from "@t3tools/shared/observability";
 
 export type ThreadManagementSendMode = "auto" | "queue" | "steer" | "restart";
@@ -556,6 +559,16 @@ export interface ThreadManagementServiceShape {
   readonly forceStopThread: (
     input: OrchestrationV2ForceStopThreadInput,
   ) => Effect.Effect<OrchestrationV2ForceStopThreadResult, OrchestrationV2ForceStopThreadError>;
+  /**
+   * Sets (null clears) a group's rule on each of its members on this machine, archived ones
+   * included. Each keeps its own copy's name, so a rename that lands first is not undone.
+   */
+  readonly setGroupRule: (
+    input: OrchestrationV2SetGroupRuleInput,
+  ) => Effect.Effect<
+    { readonly sequence: number },
+    Orchestrator.OrchestratorV2Error | ThreadManagementProviderInstanceDisabledError
+  >;
   readonly awaitBackgroundTasks: (input: {
     readonly threadId: ThreadId;
     readonly taskIds: ReadonlyArray<string>;
@@ -1605,6 +1618,27 @@ const make = Effect.gen(function* () {
     return { type: "interrupt_requested", run: interruptibleRun, dispatch } as const;
   });
 
+  const setGroupRule: ThreadManagementServiceShape["setGroupRule"] = Effect.fn(
+    "ThreadManagementService.setGroupRule",
+  )(function* (input) {
+    const snapshot = yield* orchestrator.getShellSnapshot();
+    const call = `${yield* Clock.currentTimeMillis}:${yield* Random.nextInt}`;
+    let sequence = 0;
+    for (const member of [...snapshot.threads, ...snapshot.archivedThreads]) {
+      if (member.group?.id !== input.groupId) continue;
+      const result = yield* dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make(`server:group-rule:${call}:${member.id}`),
+        threadId: member.id,
+        group: handPlaced(member.group),
+        expectedGroup: member.group,
+        rule: input.rule,
+      });
+      sequence = Math.max(sequence, result.sequence);
+    }
+    return { sequence };
+  });
+
   const forceStopThread: ThreadManagementServiceShape["forceStopThread"] = Effect.fn(
     "ThreadManagementService.forceStopThread",
   )(
@@ -2211,6 +2245,7 @@ const make = Effect.gen(function* () {
     stopDelegatedTasks,
     stopWorkflow,
     forceStopThread,
+    setGroupRule,
     awaitBackgroundTasks,
     getThreadEventSequence: orchestrator.getThreadEventSequence,
     recoverDelegatedTask: orchestrator.recoverDelegatedTask,

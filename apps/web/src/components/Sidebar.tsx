@@ -72,6 +72,7 @@ import {
 } from "@t3tools/client-runtime/environment";
 import {
   AuthOrchestrationOperateScope,
+  AuthSettingsWriteScope,
   type ContextMenuSource,
   type ScopedThreadRef,
   type ThreadGroup,
@@ -4116,6 +4117,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         onDraftContextMenu={handleDraftContextMenu}
                       />,
                     ];
+                    // Members another section, a filter or the project scope hides still count.
+                    const liveGroupMembers = threadGroups(
+                      threads.filter((t) => t.archivedAt === null),
+                    );
                     for (const item of sidebarListItems) {
                       if (item.kind === "group") {
                         const outline = groupOutlines.get(item.key);
@@ -4126,6 +4131,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                             key={outline.id}
                             outline={outline}
                             canEdit={canOperateThreads(outline.members)}
+                            canSetRule={(liveGroupMembers.get(outline.group.id) ?? []).every(
+                              (member) =>
+                                readEnvironmentScope(
+                                  member.environmentId,
+                                  AuthOrchestrationOperateScope,
+                                ) &&
+                                readEnvironmentScope(member.environmentId, AuthSettingsWriteScope),
+                            )}
                             canSettle={canOperateThreads(outline.members, true)}
                             canPin={
                               pinTargets.length > 0 &&
@@ -4193,7 +4206,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               if (checkThreadOperations(members))
                                 openThreadGroupDialog({
                                   kind,
-                                  group: outline.group,
+                                  group: members.find((t) => t.group?.rule)?.group ?? outline.group,
                                   threads: members,
                                 });
                             }}

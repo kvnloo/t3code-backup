@@ -119,6 +119,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
 import * as FiberSet from "effect/FiberSet";
@@ -238,7 +239,7 @@ import {
   isForkableSourceRunStatus,
   ThreadForkServiceV2,
 } from "./ThreadForkService.ts";
-import { newGroupFor } from "./threadGroups.ts";
+import { groupToStore, handPlaced, newGroupFor } from "./threadGroups.ts";
 import { planThreadDeletion } from "./ThreadDeletion.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import * as ServerSettings from "../serverSettings.ts";
@@ -4388,7 +4389,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const group =
       command.group !== undefined &&
       (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled
-        ? command.group
+        ? handPlaced(command.group)
         : undefined;
     const thread: OrchestrationV2AppThread = {
       createdBy: command.createdBy,
@@ -4864,7 +4865,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           cause: "The thread group changed. Review its membership and try again.",
         });
       }
-      if (sameGroup(command.group)) return;
+      if (Equal.equals(groupToStore(thread.group, command), thread.group ?? null)) return;
     }
     if (
       command.type === "thread.metadata.update" &&
@@ -5575,7 +5576,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         case "thread.tool-overrides.set":
           return { ...thread, toolOverrides: command.toolOverrides };
         case "thread.group.set":
-          return { ...thread, group: command.group };
+          return { ...thread, group: groupToStore(thread.group, command) };
         case "thread.tag.set": {
           const current = thread.tags ?? [];
           return {
@@ -6674,7 +6675,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     const groupsFork =
       command.sideChat !== true &&
       (yield* serverSettings.getSettings.pipe(Effect.orDie)).threadGroupsEnabled;
-    const sourceGroup = sourceProjection.thread.group ?? undefined;
+    const sourceGroup = sourceProjection.thread.group
+      ? handPlaced(sourceProjection.thread.group)
+      : undefined;
     const madeGroup =
       groupsFork && sourceGroup === undefined ? newGroupFor(sourceProjection.thread) : undefined;
     const group = groupsFork ? (sourceGroup ?? madeGroup) : undefined;

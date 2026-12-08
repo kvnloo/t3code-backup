@@ -5,6 +5,7 @@ import {
   isListedThreadLineage,
   type OrchestrationV2ThreadShell,
   type ThreadGroup,
+  type ThreadGroupRule,
 } from "@t3tools/contracts";
 
 const NAME_MAX_LENGTH = 80;
@@ -27,8 +28,45 @@ const groupName = (title: string) => {
 export const newGroupFor = (
   thread: Pick<OrchestrationV2ThreadShell, "title" | "lineage" | "delegatedFrom" | "workflowRun">,
 ): ThreadGroup | undefined =>
-  isListedThreadLineage(thread.lineage) &&
-  thread.delegatedFrom == null &&
-  thread.workflowRun == null
+  listedOnItsOwn(thread)
     ? { id: NodeCrypto.randomUUID(), name: groupName(thread.title) }
     : undefined;
+
+/** A thread that thread lists show as its own row, not under another thread or run. */
+export const listedOnItsOwn = (
+  thread: Pick<OrchestrationV2ThreadShell, "lineage" | "delegatedFrom" | "workflowRun">,
+) =>
+  isListedThreadLineage(thread.lineage) &&
+  thread.delegatedFrom == null &&
+  thread.workflowRun == null;
+
+/**
+ * A group copy as placed by hand. Only the rule filer marks a thread as filed by a rule, and only
+ * an explicit rule sets one, so a copy from another machine never brings its rule here.
+ */
+export const handPlaced = ({ filedBy: _, rule: __, ...group }: ThreadGroup): ThreadGroup => group;
+
+/**
+ * The group a `thread.group.set` stores. The thread's own group keeps its rule unless the command
+ * sets one, so a client that only renames cannot drop it, and keeps its rule-filed mark. Another
+ * group stores a rule only when the command sets one.
+ */
+export const groupToStore = (
+  current: ThreadGroup | null | undefined,
+  command: {
+    readonly group: ThreadGroup | null;
+    readonly byRule?: true | undefined;
+    readonly rule?: ThreadGroupRule | null | undefined;
+  },
+): ThreadGroup | null => {
+  if (command.group === null) return null;
+  const same = current?.id === command.group.id;
+  const rule = command.rule !== undefined ? command.rule : same ? current?.rule : undefined;
+  return {
+    ...handPlaced(command.group),
+    ...(rule ? { rule } : {}),
+    ...(command.byRule === true || (same && current?.filedBy === "rule")
+      ? { filedBy: "rule" as const }
+      : {}),
+  };
+};

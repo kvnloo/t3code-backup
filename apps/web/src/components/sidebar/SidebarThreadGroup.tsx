@@ -27,6 +27,7 @@ import {
   ChevronDownIcon,
   CircleCheckIcon,
   EllipsisIcon,
+  ListFilterIcon,
   ListTreeIcon,
   PencilIcon,
   PinIcon,
@@ -192,6 +193,8 @@ export function useSidebarOutlines(input: {
 export function SidebarThreadGroup(props: {
   outline: Outline;
   canEdit: boolean;
+  /** Setting a group's rule takes settings write, as the server checks. */
+  canSetRule: boolean;
   canSettle: boolean;
   canPin: boolean;
   /** Pins the threads under the heading, or in Pinned unpins every pinned thread of the group. */
@@ -206,7 +209,7 @@ export function SidebarThreadGroup(props: {
   snoozeNow: string;
   onSnooze: (choice: Pick<SnoozePreset, "snoozedUntil">) => void;
   onWake: () => void;
-  onEdit: (action: "rename" | "dissolve") => void;
+  onEdit: (action: "rename" | "dissolve" | "rule") => void;
   /** Read when the menu opens: the projects and machines a new thread in the group can start in. */
   newThreadDestinations: () => readonly ThreadGroupDestination[];
   onNewThread: (projectRef: ScopedProjectRef) => void;
@@ -449,6 +452,10 @@ export function SidebarThreadGroup(props: {
           <MenuItem disabled={!props.canEdit} onClick={() => props.onEdit("rename")}>
             <PencilIcon />
             <T>Rename group</T>
+          </MenuItem>
+          <MenuItem disabled={!props.canSetRule} onClick={() => props.onEdit("rule")}>
+            <ListFilterIcon />
+            <T>Collect new threads…</T>
           </MenuItem>
           <MenuItem disabled={!props.canEdit} onClick={() => props.onEdit("dissolve")}>
             <UngroupIcon />

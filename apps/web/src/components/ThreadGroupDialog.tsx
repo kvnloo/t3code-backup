@@ -4,7 +4,8 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
-import type { ThreadGroup } from "@t3tools/contracts";
+import type { ThreadGroup, ThreadGroupRule } from "@t3tools/contracts";
+import { lastPathSegment } from "@t3tools/shared/threadGroupRule";
 import { T, useGT, useMessages } from "gt-react";
 import { ListTreeIcon } from "lucide-react";
 import { useState } from "react";
@@ -16,6 +17,7 @@ import {
   useThreadShells,
   useDelegatedUnderParent,
 } from "../state/entities";
+import { orchestrationEnvironment } from "../state/orchestration";
 import { threadEnvironment } from "../state/threads";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { Button } from "./ui/button";
@@ -29,12 +31,14 @@ import {
   DialogFooter,
 } from "./ui/dialog";
 import { Input } from "./ui/input";
+import { Label } from "./ui/label";
+import { Textarea } from "./ui/textarea";
 import { toastManager } from "./ui/toast";
 
 type Thread = EnvironmentThreadShell;
 type Request =
   | { kind: "add"; threads: readonly Thread[] }
-  | { kind: "rename" | "dissolve"; threads: readonly Thread[]; group: ThreadGroup };
+  | { kind: "rename" | "dissolve" | "rule"; threads: readonly Thread[]; group: ThreadGroup };
 
 const useRequest = create<{ request: Request | null }>(() => ({ request: null }));
 export function openThreadGroupDialog(request: Request) {
@@ -50,7 +54,11 @@ export function ThreadGroupDialogHost() {
   return request ? <ThreadGroupDialog request={request} /> : null;
 }
 
-type GroupChange = { readonly thread: Thread; readonly group: ThreadGroup | null };
+type GroupChange = {
+  readonly thread: Thread;
+  readonly group: ThreadGroup | null;
+  readonly rule?: ThreadGroupRule | null;
+};
 
 /** The changes that take each grouped thread out of its group. */
 export function ungrouped(threads: readonly Thread[]): GroupChange[] {
@@ -80,10 +88,15 @@ export function useSetThreadGroups() {
   const setGroup = useOrchestrationCommand(threadEnvironment.setGroup, { reportFailure: false });
   return async (changes: readonly GroupChange[]) => {
     const results = await Promise.all(
-      changes.map(({ thread, group }) =>
+      changes.map(({ thread, group, rule }) =>
         setGroup({
           environmentId: thread.environmentId,
-          input: { threadId: thread.id, group, expectedGroup: thread.group ?? null },
+          input: {
+            threadId: thread.id,
+            group,
+            expectedGroup: thread.group ?? null,
+            ...(rule === undefined ? {} : { rule }),
+          },
         }),
       ),
     );
@@ -100,16 +113,49 @@ export function useSetThreadGroups() {
   };
 }
 
+/** The rule a group shows: its own, or the worktree folder or branch that all its members share. */
+function groupRuleDraft(rule: ThreadGroupRule | undefined, members: readonly Thread[]) {
+  if (rule) return rule;
+  const shared = (values: readonly (string | null)[]) =>
+    values[0] && values.every((value) => value === values[0]) ? [values[0]] : undefined;
+  const worktrees = shared(
+    members.map((thread) => thread.worktreePath && lastPathSegment(thread.worktreePath)),
+  );
+  // Only a worktree is prefilled: a shared branch may be the default one, which would collect
+  // every new thread on it, in every project.
+  return worktrees ? { worktrees } : {};
+}
+
+// One pattern per line: a comma is a valid character in a branch or folder name.
+const patterns = (text: string) => {
+  const list = [...new Set(text.split("\n").map((pattern) => pattern.trim()))].filter(Boolean);
+  return list.length > 0 ? list : undefined;
+};
+// The contract allows 16 patterns per list; more is marked invalid instead of cut.
+const tooManyPatterns = (text: string) => (patterns(text)?.length ?? 0) > 16;
+
 function ThreadGroupDialog({ request }: { request: Request }) {
   const gt = useGT();
+  const m = useMessages();
   const shells = useThreadShells();
   const all = filterVisibleThreadListThreads(shells, {
     delegatedUnderParent: useDelegatedUnderParent(),
   });
   const groups = [...threadGroups(all).values()].map((members) => members[0]!.group!);
   const [name, setName] = useState(request.kind === "rename" ? request.group.name : "");
+  // The rule the server files by: the most recently active copy that has one, on its machine.
+  const ruleSource = request.threads
+    .filter((thread) => thread.group?.rule)
+    .toSorted((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
+  const draftRule =
+    request.kind === "rule" ? groupRuleDraft(ruleSource?.group?.rule, request.threads) : {};
+  const [branches, setBranches] = useState(draftRule.branches?.join("\n") ?? "");
+  const [worktrees, setWorktrees] = useState(draftRule.worktrees?.join("\n") ?? "");
   const [busy, setBusy] = useState(false);
   const setGroups = useSetThreadGroups();
+  const setGroupRule = useOrchestrationCommand(orchestrationEnvironment.setGroupRule, {
+    reportFailure: false,
+  });
   const removing = request.kind === "dissolve";
   // Typing an existing name joins that group. Two groups with one name are hard to tell apart.
   const namedGroup =
@@ -128,19 +174,55 @@ function ThreadGroupDialog({ request }: { request: Request }) {
     close();
   };
 
+  // Each machine's server sets the rule on its members there, also ones this client has not loaded.
+  const applyRule = async (groupId: string, rule: ThreadGroupRule | null) => {
+    setBusy(true);
+    const results = await Promise.all(
+      [
+        ...new Set(
+          // Archived members count: a machine whose members are all archived still keeps a rule.
+          shells
+            .filter((thread) => thread.group?.id === groupId)
+            .map((thread) => thread.environmentId),
+        ),
+      ].map((environmentId) => setGroupRule({ environmentId, input: { groupId, rule } })),
+    );
+    const result = results.find((each) => each._tag === "Failure");
+    if (result?._tag === "Failure") {
+      toastManager.add({
+        type: "error",
+        title: gt`Some threads could not be updated`,
+        description:
+          thrownErrorMessage(squashAtomCommandFailure(result), m) ??
+          gt`Check the connection and try again.`,
+      });
+    }
+    close();
+  };
+
   const title =
     request.kind === "rename"
       ? gt`Rename group`
-      : removing
-        ? gt`Ungroup threads`
-        : gt`Add to group`;
+      : request.kind === "rule"
+        ? gt`Collect new threads`
+        : removing
+          ? gt`Ungroup threads`
+          : gt`Add to group`;
   const submit = () => {
     if (busy) return;
     if (removing) return void apply(null);
+    if (request.kind === "rule") {
+      if (tooManyPatterns(branches) || tooManyPatterns(worktrees)) return;
+      const rule = {
+        ...(patterns(branches) ? { branches: patterns(branches) } : {}),
+        ...(patterns(worktrees) ? { worktrees: patterns(worktrees) } : {}),
+      };
+      return void applyRule(request.group.id, Object.keys(rule).length > 0 ? rule : null);
+    }
     if (!name.trim()) return;
     void apply(
       request.kind === "rename"
-        ? { id: request.group.id, name: name.trim() }
+        ? { ...request.group, name: name.trim() }
         : (namedGroup ?? { id: randomUUID(), name: name.trim() }),
     );
   };
@@ -170,10 +252,47 @@ function ThreadGroupDialog({ request }: { request: Request }) {
               <DialogDescription>
                 <T>Threads stay in their current lists.</T>
               </DialogDescription>
+            ) : request.kind === "rule" ? (
+              <DialogDescription>
+                <T>
+                  New threads on this machine join the group when their branch or worktree matches.
+                  Use * as a wildcard and put each pattern on its own line.
+                </T>
+              </DialogDescription>
             ) : null}
           </DialogHeader>
           <DialogPanel>
-            {removing ? null : (
+            {request.kind === "rule" ? (
+              <div className="flex flex-col gap-3">
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="thread-group-rule-branches">
+                    <T>Branches</T>
+                  </Label>
+                  <Textarea
+                    id="thread-group-rule-branches"
+                    autoFocus
+                    rows={2}
+                    placeholder="feature/login-*"
+                    value={branches}
+                    aria-invalid={tooManyPatterns(branches) || undefined}
+                    onChange={(event) => setBranches(event.target.value)}
+                  />
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  <Label htmlFor="thread-group-rule-worktrees">
+                    <T>Worktrees</T>
+                  </Label>
+                  <Textarea
+                    id="thread-group-rule-worktrees"
+                    rows={2}
+                    placeholder="login-*"
+                    value={worktrees}
+                    aria-invalid={tooManyPatterns(worktrees) || undefined}
+                    onChange={(event) => setWorktrees(event.target.value)}
+                  />
+                </div>
+              </div>
+            ) : removing ? null : (
               <Input
                 aria-label={gt`Group name`}
                 autoFocus
@@ -210,10 +329,18 @@ function ThreadGroupDialog({ request }: { request: Request }) {
             <Button type="button" variant="outline" disabled={busy} onClick={close}>
               <T>Cancel</T>
             </Button>
-            <Button type="submit" disabled={busy || (!removing && !name.trim())}>
+            <Button
+              type="submit"
+              disabled={
+                busy ||
+                (request.kind === "rule"
+                  ? tooManyPatterns(branches) || tooManyPatterns(worktrees)
+                  : !removing && !name.trim())
+              }
+            >
               {removing
                 ? title
-                : request.kind === "rename"
+                : request.kind === "rename" || request.kind === "rule"
                   ? gt`Save`
                   : namedGroup
                     ? gt`Add to group`
