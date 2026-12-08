@@ -2974,7 +2974,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
         const resolveUserMessage = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           mcpServers: Record<string, McpServerConfig> | undefined,
-          hasDeviceTools: boolean,
+          mcpSession: McpProviderSession.McpProviderSessionConfig | undefined,
           delivered: {
             readonly orchestration: boolean;
             readonly device: boolean;
@@ -2998,7 +2998,9 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               resolveExtractedTextPath: host.resolveExtractedTextPath,
             }),
             hasT3Mcp: mcpServers !== undefined,
-            hasDeviceTools,
+            hasDeviceTools:
+              mcpServers !== undefined && mcpSession?.capabilities?.has("device") === true,
+            browser: mcpSession,
             orchestrationDelivered: delivered.orchestration,
             deviceInstructionsDelivered: delivered.device,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
@@ -3151,7 +3153,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                     : yield* resolveUserMessage(
                         turnInput,
                         mcpServers,
-                        hasDeviceTools,
+                        mcpSession,
                         delivered,
                         dropped?.text,
                       );
