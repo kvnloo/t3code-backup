@@ -1,5 +1,5 @@
 import type { ProviderInteractionMode } from "@t3tools/contracts";
-import type { McpProviderSessionConfig, McpToolExposureMode } from "./mcpSession.ts";
+import type { McpToolExposureMode } from "./mcpSession.ts";
 
 // Codex truncates entries over 4,000 bytes; keep each section self-contained and below that limit.
 export const t3CodeOrchestrationSections = (
@@ -58,6 +58,11 @@ export const T3_CODE_STAGEHAND_BROWSER_TOOL_INSTRUCTIONS = `
 Start with \`browser_run\` for requested browser work. Pass \`url\` and \`code\` together to navigate and work on a shared Browser panel tab. Batch steps using Playwright-style \`page\` and return just the evidence you need. Use \`browser_snapshot\` to discover IDs for \`actions\` with \`op\` and \`id\`. Use \`browser_screenshot\` for pixels. Add \`close: true\` to the last run for a tab you opened, unless the user wants it kept or is using it.
 `;
 
+const browserToolInstructions = (stagehandBrowser = false) =>
+  stagehandBrowser
+    ? T3_CODE_STAGEHAND_BROWSER_TOOL_INSTRUCTIONS
+    : T3_CODE_BROWSER_TOOL_INSTRUCTIONS;
+
 const T3_CODE_DEVICE_TOOLS = ["device_list", "device_open", "device_screenshot", "device_close"];
 
 const deviceToolInstructions = (loadTools: string) => `## T3 Code devices
@@ -96,7 +101,7 @@ export interface T3AcpInstructionState {
   readonly interactionMode: ProviderInteractionMode;
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
-  readonly browserToolsAvailable?: boolean | undefined;
+  readonly hasBrowserTools: boolean;
   readonly stagehandBrowser?: boolean | undefined;
   readonly toolExposure?: McpToolExposureMode | undefined;
 }
@@ -113,23 +118,21 @@ export function t3AcpPromptWithInstructions(input: {
     input.previousState?.interactionMode === input.state.interactionMode &&
     input.previousState.hasT3Mcp === input.state.hasT3Mcp &&
     input.previousState.hasDeviceTools === input.state.hasDeviceTools &&
-    input.previousState.browserToolsAvailable === input.state.browserToolsAvailable &&
+    input.previousState.hasBrowserTools === input.state.hasBrowserTools &&
     input.previousState.stagehandBrowser === input.state.stagehandBrowser &&
     input.previousState.toolExposure === input.state.toolExposure
   ) {
     return input.prompt;
   }
   const stagehandBrowser = input.state.stagehandBrowser === true;
-  const browserInstructions = stagehandBrowser
-    ? T3_CODE_STAGEHAND_BROWSER_TOOL_INSTRUCTIONS
-    : T3_CODE_BROWSER_TOOL_INSTRUCTIONS;
+  const browserInstructions = browserToolInstructions(stagehandBrowser);
   const instructions = [
     input.state.interactionMode === "plan"
       ? T3_CODE_ACP_PLAN_MODE_INSTRUCTIONS
       : T3_CODE_ACP_DEFAULT_MODE_INSTRUCTIONS,
     ...(input.state.hasT3Mcp
       ? [
-          ...(input.state.browserToolsAvailable === false ? [] : [browserInstructions.trim()]),
+          ...(input.state.hasBrowserTools ? [browserInstructions.trim()] : []),
           ...(input.state.hasDeviceTools ? [T3_CODE_DEVICE_TOOL_INSTRUCTIONS] : []),
           t3CodeOrchestrationInstructions(stagehandBrowser).trim(),
           ...(input.state.toolExposure === "deferred-proxy"
@@ -146,17 +149,14 @@ export function t3AcpPromptWithInstructions(input: {
   return `<t3_code_instructions>\n${instructions.join("\n\n")}\n</t3_code_instructions>\n\n<user_request>\n${input.prompt}\n</user_request>`;
 }
 
-type BrowserToolAvailability = Pick<
-  McpProviderSessionConfig,
-  "browserToolsAvailable" | "stagehandBrowser"
->;
-
-const orchestrationInstructions = (hasDeviceTools: boolean, browser?: BrowserToolAvailability) =>
-  t3CodeOrchestrationInstructions(browser?.stagehandBrowser) +
-  (hasDeviceTools ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : "") +
-  (browser?.stagehandBrowser && browser.browserToolsAvailable
-    ? T3_CODE_STAGEHAND_BROWSER_TOOL_INSTRUCTIONS
-    : "");
+const orchestrationInstructions = (
+  hasDeviceTools: boolean,
+  hasBrowserTools: boolean,
+  stagehandBrowser = false,
+) =>
+  t3CodeOrchestrationInstructions(stagehandBrowser) +
+  (hasBrowserTools ? `\n${browserToolInstructions(stagehandBrowser).trim()}\n` : "") +
+  (hasDeviceTools ? `\n${T3_CODE_DEVICE_TOOL_INSTRUCTIONS}\n` : "");
 
 function prependT3OrchestrationInstructions(prompt: string, instructions: string): string {
   return `<t3_code_orchestration_instructions>${instructions.trim()}</t3_code_orchestration_instructions>\n\n<user_request>\n${prompt}\n</user_request>`;
@@ -167,28 +167,33 @@ export function t3OrchestrationPrompt(input: {
   readonly prompt: string;
   readonly hasT3Mcp: boolean;
   readonly hasDeviceTools: boolean;
-  readonly browser?: BrowserToolAvailability | undefined;
+  readonly hasBrowserTools: boolean;
+  readonly stagehandBrowser?: boolean | undefined;
   readonly orchestrationDelivered: boolean;
   readonly deviceInstructionsDelivered: boolean;
-  readonly browserInstructionsDelivered?: boolean;
+  readonly browserInstructionsDelivered: boolean;
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
 }): string {
   if (!input.hasT3Mcp) return input.prompt;
   const instructions = [
-    !input.orchestrationDelivered
-      ? orchestrationInstructions(input.hasDeviceTools, input.browser)
-      : input.hasDeviceTools && !input.deviceInstructionsDelivered
-        ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
-        : undefined,
-    input.browser?.browserToolsAvailable &&
-    input.browserInstructionsDelivered === false &&
-    (input.orchestrationDelivered || !input.browser.stagehandBrowser)
-      ? input.browser.stagehandBrowser
-        ? T3_CODE_STAGEHAND_BROWSER_TOOL_INSTRUCTIONS
-        : T3_CODE_BROWSER_TOOL_INSTRUCTIONS
-      : undefined,
+    ...(input.orchestrationDelivered
+      ? [
+          input.hasBrowserTools && !input.browserInstructionsDelivered
+            ? browserToolInstructions(input.stagehandBrowser)
+            : undefined,
+          input.hasDeviceTools && !input.deviceInstructionsDelivered
+            ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
+            : undefined,
+        ]
+      : [
+          orchestrationInstructions(
+            input.hasDeviceTools,
+            input.hasBrowserTools,
+            input.stagehandBrowser,
+          ),
+        ]),
     input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
   ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
   return instructions.length === 0
@@ -199,7 +204,10 @@ export function t3OrchestrationPrompt(input: {
 export function t3OrchestrationSystemPrompt(
   hasT3Mcp: boolean,
   hasDeviceTools: boolean,
-  browser?: BrowserToolAvailability,
+  hasBrowserTools: boolean,
+  stagehandBrowser = false,
 ): string | undefined {
-  return hasT3Mcp ? orchestrationInstructions(hasDeviceTools, browser) : undefined;
+  return hasT3Mcp
+    ? orchestrationInstructions(hasDeviceTools, hasBrowserTools, stagehandBrowser)
+    : undefined;
 }

@@ -2976,7 +2976,9 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
         const resolveUserMessage = Effect.fnUntraced(function* (
           turnInput: ProviderAdapter.ProviderAdapterV2TurnInput,
           mcpServers: Record<string, McpServerConfig> | undefined,
-          mcpSession: McpProviderSession.McpProviderSessionConfig | undefined,
+          hasDeviceTools: boolean,
+          hasBrowserTools: boolean,
+          stagehandBrowser: boolean,
           delivered: {
             readonly orchestration: boolean;
             readonly device: boolean;
@@ -3001,13 +3003,12 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               resolveExtractedTextPath: host.resolveExtractedTextPath,
             }),
             hasT3Mcp: mcpServers !== undefined,
-            hasDeviceTools:
-              mcpServers !== undefined && mcpSession?.capabilities?.has("device") === true,
-            browser: mcpSession,
+            hasDeviceTools,
+            hasBrowserTools,
+            stagehandBrowser,
             orchestrationDelivered: delivered.orchestration,
             deviceInstructionsDelivered: delivered.device,
-            browserInstructionsDelivered:
-              delivered.stagehandBrowser === (mcpSession?.stagehandBrowser === true),
+            browserInstructionsDelivered: delivered.stagehandBrowser === stagehandBrowser,
             providerInstructions: CURSOR_BACKGROUND_WAIT_INSTRUCTIONS,
             providerInstructionsDelivered: delivered.backgroundWait,
           });
@@ -3091,6 +3092,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               reportLaunch: true,
             });
             const mcpSession = yield* mcpSessions.read(turnInput.threadId);
+            const stagehandBrowser = mcpSession?.stagehandBrowser === true;
             const known = yield* Ref.get(told);
             // A conversation this process has not sent to was told on its first run.
             const delivered =
@@ -3139,6 +3141,8 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 : cursorMcpServers(mcpSession);
               const hasDeviceTools =
                 mcpServers !== undefined && mcpSession?.capabilities?.has("device") === true;
+              const hasBrowserTools =
+                mcpServers !== undefined && mcpSession?.capabilities?.has("preview") === true;
               // A replay resends the stopped request as written, T3 instructions included.
               const { message, prompt, runtimeInstructions } =
                 resume === "native"
@@ -3159,7 +3163,9 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                     : yield* resolveUserMessage(
                         turnInput,
                         mcpServers,
-                        mcpSession,
+                        hasDeviceTools,
+                        hasBrowserTools,
+                        stagehandBrowser,
                         delivered,
                         dropped?.text,
                       );
@@ -3203,6 +3209,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 sdkRun,
                 mcpServers,
                 hasDeviceTools,
+                hasBrowserTools,
                 message,
                 prompt,
                 runtimeInstructions,
@@ -3216,6 +3223,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
               sdkRun,
               mcpServers,
               hasDeviceTools,
+              hasBrowserTools,
               message,
               prompt,
               runtimeInstructions,
@@ -3255,10 +3263,7 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
                 agent: agent.nativeThreadId,
                 orchestration: !compacted && (delivered.orchestration || mcpServers !== undefined),
                 device: !compacted && hasDeviceTools,
-                stagehandBrowser:
-                  !compacted && mcpServers !== undefined && mcpSession?.browserToolsAvailable
-                    ? mcpSession.stagehandBrowser === true
-                    : undefined,
+                stagehandBrowser: !compacted && hasBrowserTools ? stagehandBrowser : undefined,
                 backgroundWait:
                   !compacted && (delivered.backgroundWait || mcpServers !== undefined),
                 runtime: compacted ? undefined : delivered.runtime,
