@@ -2510,6 +2510,51 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
     return { requestId, nodeId, itemId };
   });
 
+  it.effect("a thread that waits on the user joins a snoozed group awake", () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      yield* (yield* ServerSettings.ServerSettingsService).updateSettings({
+        threadGroupsEnabled: true,
+      });
+      const group = { id: "asleep", name: "Asleep" };
+      const sleeper = ThreadId.make("snooze-join-sleeper");
+      const asker = ThreadId.make("snooze-join-asker");
+      for (const threadId of [sleeper, asker]) {
+        yield* orchestrator.dispatch({
+          type: "thread.create",
+          commandId: CommandId.make(`${threadId}-create`),
+          createdBy: "user",
+          creationSource: "web",
+          threadId,
+          projectId: ProjectId.make("snooze-join-project"),
+          title: threadId,
+          modelSelection,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          branch: null,
+          worktreePath: null,
+          ...(threadId === sleeper ? { group } : {}),
+        });
+      }
+      yield* orchestrator.dispatch({
+        type: "thread.snooze",
+        commandId: CommandId.make("snooze-join-sleep"),
+        threadId: sleeper,
+        snoozedUntil: "2099-07-25T09:00:00.000Z",
+      });
+      yield* seedPendingQuestion(asker, null, { type: "message" });
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make("snooze-join-asker-group"),
+        threadId: asker,
+        group,
+      });
+      const joined = (yield* orchestrator.getThreadProjection(asker)).thread;
+      assert.deepEqual(joined.group, group);
+      assert.isNull(joined.snoozedUntil);
+    }),
+  );
+
   it.effect.each([
     { trigger: "startup", scope: "run" },
     { trigger: "shutdown", scope: "session" },
@@ -3945,6 +3990,37 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             Effect.map((projection) => projection.thread.group ?? null),
           );
       assert.deepEqual(yield* createdGroup("lifecycle-grouped-create"), group);
+      // A thread that joins a group whose threads all sleep sleeps until the latest wake.
+      const sleepers = { id: "sleepers", name: "Sleeping" };
+      for (const day of ["20", "25", "22"]) {
+        const id = ThreadId.make(`lifecycle-sleeper-${day}`);
+        yield* orchestrator.dispatch({
+          ...create,
+          commandId: CommandId.make(`${id}-c`),
+          threadId: id,
+          group: sleepers,
+        });
+        yield* orchestrator.dispatch({
+          type: "thread.snooze",
+          commandId: CommandId.make(`${id}-s`),
+          threadId: id,
+          snoozedUntil: `2099-07-${day}T09:00:00.000Z`,
+        });
+      }
+      const joinerId = ThreadId.make("lifecycle-joiner");
+      yield* orchestrator.dispatch({
+        ...create,
+        commandId: CommandId.make("lifecycle-joiner-c"),
+        threadId: joinerId,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.group.set",
+        commandId: CommandId.make("lifecycle-joiner-g"),
+        threadId: joinerId,
+        group: sleepers,
+      });
+      const joiner = (yield* orchestrator.getThreadProjection(joinerId)).thread;
+      assert.equal(DateTime.formatIso(joiner.snoozedUntil!), "2099-07-25T09:00:00.000Z");
       yield* settings.updateSettings({ threadGroupsEnabled: false });
       assert.isNull(yield* createdGroup("lifecycle-ungrouped-create"));
 
