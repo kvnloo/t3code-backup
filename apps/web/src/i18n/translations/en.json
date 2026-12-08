@@ -16538,6 +16538,7 @@
   "51d5f60e95646cb4": "Configure each role's description, provider, model, thinking level, or optional prompt.",
   "350ad06f932b8042": ["Enable ", ["role"], " role"],
   "f3e27d0e68ffd342": ["Edit ", ["role"], " instructions"],
+  "fa901749dfd23ce6": ["Rename ", ["role"], " role"],
   "a10297055b784e64": ["Reset ", ["role"], " model to inherit from default"],
   "9b5aaf076dc5f160": [["role"], " model"],
   "4787ac087908ba5a": "Add role",
