@@ -184,6 +184,8 @@ export interface SetThreadGroupInput extends ThreadCommandInput {
   readonly expectedGroup?: ThreadGroup | null;
   /** Sets (null clears) the group's rule. Absent: the thread's own group keeps its rule. */
   readonly rule?: ThreadGroupRule | null;
+  /** The group's rule files the thread, so the rule may move it out again. */
+  readonly byRule?: true;
 }
 
 interface StartThreadBootstrap {
@@ -859,6 +861,7 @@ export const setThreadGroup = Effect.fn("EnvironmentCommands.setThreadGroup")(fu
     group: input.group,
     ...(input.expectedGroup === undefined ? {} : { expectedGroup: input.expectedGroup }),
     ...(input.rule === undefined ? {} : { rule: input.rule }),
+    ...(input.byRule ? { byRule: true } : {}),
   });
 });
 

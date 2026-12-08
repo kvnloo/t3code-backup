@@ -4,8 +4,8 @@ import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/model
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { threadGroups } from "@t3tools/client-runtime/state/thread-groups";
 import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/thread-list";
-import type { ThreadGroup, ThreadGroupRule } from "@t3tools/contracts";
-import { lastPathSegment } from "@t3tools/shared/threadGroupRule";
+import { isListedThreadLineage, type ThreadGroup, type ThreadGroupRule } from "@t3tools/contracts";
+import { lastPathSegment, threadMatchesGroupRule } from "@t3tools/shared/threadGroupRule";
 import { T, useGT, useMessages } from "gt-react";
 import { ListTreeIcon } from "lucide-react";
 import { useState } from "react";
@@ -59,6 +59,7 @@ type GroupChange = {
   readonly thread: Thread;
   readonly group: ThreadGroup | null;
   readonly rule?: ThreadGroupRule | null;
+  readonly byRule?: true;
 };
 
 /** The changes that take each grouped thread out of its group. */
@@ -89,7 +90,7 @@ export function useSetThreadGroups() {
   const setGroup = useOrchestrationCommand(threadEnvironment.setGroup, { reportFailure: false });
   return async (changes: readonly GroupChange[]) => {
     const results = await Promise.all(
-      changes.map(({ thread, group, rule }) =>
+      changes.map(({ thread, group, rule, byRule }) =>
         setGroup({
           environmentId: thread.environmentId,
           input: {
@@ -97,6 +98,7 @@ export function useSetThreadGroups() {
             group,
             expectedGroup: thread.group ?? null,
             ...(rule === undefined ? {} : { rule }),
+            ...(byRule ? { byRule } : {}),
           },
         }),
       ),
@@ -112,6 +114,41 @@ export function useSetThreadGroups() {
       });
     }
   };
+}
+
+/**
+ * The changes that file each ungrouped listed thread whose branch or worktree matches the rule of
+ * the group's copy on its own machine, with Thread groups on. A topic rule needs the title model,
+ * so it adds none. Threads an agent started join the group of the thread that started them.
+ */
+export function relatedThreadChanges(
+  members: readonly Thread[],
+  threads: readonly Thread[],
+): GroupChange[] {
+  // Oldest first, so each machine keeps its most recently active copy's rule, as the server does.
+  const groupOn = new Map(
+    members
+      .toSorted((a, b) => Date.parse(a.updatedAt) - Date.parse(b.updatedAt))
+      .flatMap((member) =>
+        member.group?.rule?.branches || member.group?.rule?.worktrees
+          ? [[member.environmentId, member.group] as const]
+          : [],
+      ),
+  );
+  return threads.flatMap((thread) => {
+    const group = groupOn.get(thread.environmentId);
+    return group &&
+      !thread.group &&
+      thread.archivedAt === null &&
+      thread.source.createdBy !== "agent" &&
+      isListedThreadLineage(thread.lineage) &&
+      thread.delegatedFrom === null &&
+      thread.workflowRun === null &&
+      readEnvironmentThreadGroupsEnabled(thread.environmentId) &&
+      threadMatchesGroupRule(group.rule, thread)
+      ? [{ thread, group, rule: group.rule ?? null, byRule: true as const }]
+      : [];
+  });
 }
 
 /** The rule a group shows: its own, or the worktree folder or branch that all its members share. */

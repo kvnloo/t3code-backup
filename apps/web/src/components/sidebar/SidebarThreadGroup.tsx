@@ -27,6 +27,7 @@ import {
   ChevronDownIcon,
   CircleCheckIcon,
   EllipsisIcon,
+  FolderInputIcon,
   ListFilterIcon,
   ListTreeIcon,
   PencilIcon,
@@ -210,6 +211,8 @@ export function SidebarThreadGroup(props: {
   onSnooze: (choice: Pick<SnoozePreset, "snoozedUntil">) => void;
   onWake: () => void;
   onEdit: (action: "rename" | "dissolve" | "rule") => void;
+  /** Files the ungrouped threads that match the group's rule. Undefined when it has no rule. */
+  onAddRelated: (() => void) | undefined;
   /** Read when the menu opens: the projects and machines a new thread in the group can start in. */
   newThreadDestinations: () => readonly ThreadGroupDestination[];
   onNewThread: (projectRef: ScopedProjectRef) => void;
@@ -457,6 +460,12 @@ export function SidebarThreadGroup(props: {
             <ListFilterIcon />
             <T>Collect new threads…</T>
           </MenuItem>
+          {props.onAddRelated ? (
+            <MenuItem disabled={!props.canSetRule} onClick={props.onAddRelated}>
+              <FolderInputIcon />
+              <T>Add related threads</T>
+            </MenuItem>
+          ) : null}
           <MenuItem disabled={!props.canEdit} onClick={() => props.onEdit("dissolve")}>
             <UngroupIcon />
             <T>Ungroup threads</T>

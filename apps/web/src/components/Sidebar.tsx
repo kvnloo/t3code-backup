@@ -289,6 +289,7 @@ import { SidebarContent, SidebarGroup, useSidebarMobile } from "./ui/sidebar";
 import {
   joinableGroups,
   openThreadGroupDialog,
+  relatedThreadChanges,
   ungrouped,
   useSetThreadGroups,
 } from "./ThreadGroupDialog";
@@ -4210,6 +4211,27 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   threads: members,
                                 });
                             }}
+                            onAddRelated={
+                              liveGroupMembers
+                                .get(outline.group.id)
+                                ?.some((t) => t.group?.rule?.branches || t.group?.rule?.worktrees)
+                                ? () => {
+                                    const changes = relatedThreadChanges(
+                                      liveGroupMembers.get(outline.group.id) ?? [],
+                                      threads,
+                                    );
+                                    if (changes.length === 0) {
+                                      toastManager.add({
+                                        type: "info",
+                                        title: gt`No related threads found`,
+                                      });
+                                      return;
+                                    }
+                                    if (checkThreadOperations(changes.map(({ thread }) => thread)))
+                                      void setThreadGroups(changes);
+                                  }
+                                : undefined
+                            }
                           />,
                         );
                         continue;

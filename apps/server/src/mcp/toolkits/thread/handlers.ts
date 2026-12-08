@@ -7,9 +7,11 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { modelSelectionCommandType } from "@t3tools/shared/model";
 import { topOfPinnedRunOrderKey } from "@t3tools/shared/pinOrderKey";
+import { threadMatchesGroupRule } from "@t3tools/shared/threadGroupRule";
 
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -30,6 +32,7 @@ import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
 import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOrder.ts";
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
+import { listedOnItsOwn } from "../../../orchestration-v2/threadGroups.ts";
 import { ThreadToolkit } from "./tools.ts";
 
 function queueEntry(
@@ -503,6 +506,53 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           code: "invalid_request",
           message: `Thread is already in the group "${current.name}" (${current.id}). Use ungroup first to move it.`,
         });
+      }
+      if (input.action === "add_related") {
+        yield* ownerOnly("add other threads to a group");
+        const { threads: candidates } = yield* threads
+          .getShellSnapshot({ location: "active" })
+          .pipe(Effect.mapError(unavailable));
+        // The rule the server files by: the group's most recently active copy with branch or worktree globs.
+        const ruled = candidates
+          .filter(
+            (member) =>
+              current !== null &&
+              member.group?.id === current.id &&
+              (member.group.rule?.branches || member.group.rule?.worktrees),
+          )
+          .toSorted(
+            (a, b) => DateTime.toEpochMillis(b.updatedAt) - DateTime.toEpochMillis(a.updatedAt),
+          )[0]?.group;
+        if (!ruled?.rule) {
+          return yield* new OrchestratorMcpFailure({
+            code: "invalid_request",
+            message: "add_related needs a thread in a group with a branch or worktree rule.",
+          });
+        }
+        let sequence = 0;
+        for (const candidate of candidates) {
+          if (
+            candidate.group ||
+            candidate.createdBy === "agent" ||
+            !listedOnItsOwn(candidate) ||
+            !threadMatchesGroupRule(ruled.rule, candidate)
+          ) {
+            continue;
+          }
+          const result = yield* threads
+            .dispatch({
+              type: "thread.group.set",
+              commandId: yield* newCommandId(),
+              threadId: candidate.id,
+              group: ruled,
+              expectedGroup: null,
+              byRule: true,
+              rule: ruled.rule,
+            })
+            .pipe(Effect.mapError(dispatchFailure));
+          sequence = Math.max(sequence, result.sequence);
+        }
+        return { sequence };
       }
       if (input.action === "set_rule") {
         yield* ownerOnly("change a group's rule");
