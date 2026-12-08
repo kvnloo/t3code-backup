@@ -926,12 +926,12 @@ export function IssueDetailPanel({
                 onKeyDown={(event) => {
                   if (event.key !== "Escape" || saving || event.nativeEvent.isComposing) return;
                   event.stopPropagation();
-                  setEditing(null);
+                  cancelEditing("body");
                 }}
               >
                 <IssueRichTextEditor
                   initialHtml={descriptionSeed.html}
-                  label={gt("Description")}
+                  label={gt`Description`}
                   disabled={saving || !canEdit}
                   autofocus
                   onChange={setDescriptionDraft}
@@ -949,7 +949,7 @@ export function IssueDetailPanel({
                     size="xs"
                     variant="ghost"
                     disabled={saving}
-                    onClick={() => setEditing(null)}
+                    onClick={() => cancelEditing("body")}
                   >
                     <T>Cancel</T>
                   </Button>
@@ -966,7 +966,7 @@ export function IssueDetailPanel({
                         });
                     }}
                   >
-                    {saving ? gt("Saving...") : gt("Save")}
+                    {saving ? gt`Saving...` : gt`Save`}
                   </Button>
                 </div>
               </div>
