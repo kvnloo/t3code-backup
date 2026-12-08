@@ -3533,11 +3533,12 @@ const make = Effect.gen(function* () {
         if (!stagehand) throw new Error("Stagehand browser is disabled.");
         const observing = !tab.control.agentCanActNow(request.agentSessionId ?? "");
         const { includeIframes = true } = input as { includeIframes?: boolean };
-        const tree = await ServerBrowserPage.stagehandTree(
+        const tree = await stagehand.snapshot(
           tab.page,
           tab.cdp,
           includeIframes,
-          (frames) => stagehand.snapshot(tab.page, tab.cdp, frames, deadlineMs, observing),
+          deadlineMs,
+          observing,
         );
         return {
           tabId: tab.tabId,

@@ -170,6 +170,7 @@ export function t3OrchestrationPrompt(input: {
   readonly browser?: BrowserToolAvailability | undefined;
   readonly orchestrationDelivered: boolean;
   readonly deviceInstructionsDelivered: boolean;
+  readonly browserInstructionsDelivered?: boolean;
   /** Guidance for this provider's own tools, sent until `providerInstructionsDelivered`. */
   readonly providerInstructions?: string;
   readonly providerInstructionsDelivered?: boolean;
@@ -181,6 +182,13 @@ export function t3OrchestrationPrompt(input: {
       : input.hasDeviceTools && !input.deviceInstructionsDelivered
         ? T3_CODE_DEVICE_TOOL_INSTRUCTIONS
         : undefined,
+    input.browser?.browserToolsAvailable &&
+    input.browserInstructionsDelivered === false &&
+    (input.orchestrationDelivered || !input.browser.stagehandBrowser)
+      ? input.browser.stagehandBrowser
+        ? T3_CODE_STAGEHAND_BROWSER_TOOL_INSTRUCTIONS
+        : T3_CODE_BROWSER_TOOL_INSTRUCTIONS
+      : undefined,
     input.providerInstructionsDelivered === true ? undefined : input.providerInstructions,
   ].flatMap((part) => (part === undefined ? [] : [part.trim()]));
   return instructions.length === 0
