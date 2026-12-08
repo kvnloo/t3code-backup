@@ -35,6 +35,7 @@ const ANTIGRAVITY_USAGE_MIN_VERSION = "1.5.22";
 
 const UPDATE_MESSAGE = `Update Antigravity to ${ANTIGRAVITY_USAGE_MIN_VERSION} or newer to see limits.`;
 const SIGN_IN_MESSAGE = "Sign in with Google to see Antigravity limits.";
+const ENTERPRISE_MESSAGE = "Gemini Enterprise uses a shared quota pool managed by your admin.";
 const FAILED_MESSAGE = "Could not read Antigravity limits. Refresh provider status to retry.";
 
 const UsageBucket = Schema.Struct({
@@ -142,8 +143,17 @@ export const makeAntigravityUsageProbe = Effect.fn("makeAntigravityUsageProbe")(
 
   const read = Effect.gen(function* () {
     const checkedAt = DateTime.formatIso(yield* DateTime.now);
+    // Gemini Enterprise shares a project/location quota pool that `agy usage` does not report.
+    if (input.authMethod === "oauth-business") {
+      yield* fs.remove(usageTokenPath, { force: true });
+      return makeUnavailableUsageLimits({
+        checkedAt,
+        reason: "unsupported",
+        message: ENTERPRISE_MESSAGE,
+      });
+    }
     // API-key and Agent Platform sign-ins have no account quota.
-    if (input.authMethod !== "oauth-personal" && input.authMethod !== "oauth-business") {
+    if (input.authMethod !== "oauth-personal") {
       return makeUnavailableUsageLimits({ checkedAt, reason: "unsupported" });
     }
     if (!(yield* fs.exists(tokenPath))) {
