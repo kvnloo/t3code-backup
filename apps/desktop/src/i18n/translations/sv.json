@@ -76,6 +76,13 @@
     ["port"],
     "). Om en T3 Code-app på en annan dator startade den över SSH startar den appen om den: ta bort eller koppla från SSH-miljön där, eller avsluta appen. Stoppa sedan servern och öppna T3 Code igen. Du kan också ange en separat T3CODE_HOME och parkoppla med servern som körs."
   ],
+  "a0ad371da6de2f3a": "Agent",
+  "f23a06a176ccd534": "Skrollar",
+  "3ba4ecec9abea83e": "Tittar",
+  "f1b4a5d04da711a7": "Dubbelklick",
+  "c0c97511cef1fc70": "Högerklick",
+  "a0494094dc384fdf": "Öppna meny",
+  "305031dd0f71bda0": "Skriver",
   "90ccaf218f2b1927": "Konfigurera skärminspelning",
   "bec9cd92b8557fb9": "Konfigurera hjälpmedel",
   "b4083a48aa3b4572": "Konfigurera Full skivåtkomst",

@@ -72,6 +72,13 @@
     ["port"],
     "). If a T3 Code app on another machine started it over SSH, that app restarts it: remove or disconnect that SSH environment there, or quit that app. Then stop the server, and reopen T3 Code. You can also set a separate T3CODE_HOME and pair with the running server."
   ],
+  "a0ad371da6de2f3a": "Agent",
+  "f23a06a176ccd534": "Scrolling",
+  "3ba4ecec9abea83e": "Looking",
+  "f1b4a5d04da711a7": "Double-click",
+  "c0c97511cef1fc70": "Right-click",
+  "a0494094dc384fdf": "Open menu",
+  "305031dd0f71bda0": "Typing",
   "90ccaf218f2b1927": "Set up Screen Recording",
   "bec9cd92b8557fb9": "Set up Accessibility",
   "b4083a48aa3b4572": "Set up Full Disk Access",

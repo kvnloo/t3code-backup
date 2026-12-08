@@ -10,6 +10,7 @@ import {
   type DesktopHostTelemetrySnapshot,
   type DesktopShellEnvironmentSnapshot,
   DesktopTelemetryControlMessage,
+  type DesktopTelemetryShowComputerCursor,
   type DesktopUpdateChannel,
   type DesktopUpdateStatusReport,
   type ResourceTelemetrySourceStatus,
@@ -201,6 +202,11 @@ export class DesktopTelemetryReceiver extends Context.Service<
     readonly cancelDesktopUpdate: (
       requestId: string,
     ) => Effect.Effect<void, DesktopTelemetryControlError>;
+    /** Glides the agent cursor to a global screen point on the supervising
+        desktop app. Succeeds with false when no desktop app can draw it. */
+    readonly showComputerCursor: (
+      cursor: Omit<DesktopTelemetryShowComputerCursor, "version" | "type">,
+    ) => Effect.Effect<boolean>;
     readonly desktopUpdates: Effect.Effect<
       {
         readonly latest: Option.Option<DesktopUpdateStatusReport>;
@@ -764,6 +770,13 @@ export const make = Effect.fn("resourceTelemetry.desktopTelemetryReceiver.make")
         return sendControlMessage({ version: 1, type: "cancelDesktopUpdate", requestId });
       },
     ),
+    showComputerCursor: Effect.fn("DesktopTelemetryReceiver.showComputerCursor")(function (cursor) {
+      return config.mode !== "desktop" || config.desktopTelemetryControlFd === undefined
+        ? Effect.succeed(false)
+        : Effect.isSuccess(
+            sendControlMessage({ version: 1, type: "showComputerCursor", ...cursor }),
+          );
+    }),
     desktopUpdates: Effect.gen(function* () {
       const subscription = yield* PubSub.subscribe(updateReportChanges);
       const initial = yield* Ref.get(latestUpdateReport);
@@ -824,6 +837,9 @@ export const layerTest = (
       }),
       cancelDesktopUpdate: Effect.fn("DesktopTelemetryReceiver.cancelDesktopUpdate")(function () {
         return Effect.void;
+      }),
+      showComputerCursor: Effect.fn("DesktopTelemetryReceiver.showComputerCursor")(function () {
+        return Effect.succeed(false);
       }),
       desktopUpdates:
         overrides.desktopUpdates ??
