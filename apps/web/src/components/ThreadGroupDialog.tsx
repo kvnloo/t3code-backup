@@ -7,7 +7,7 @@ import { filterVisibleThreadListThreads } from "@t3tools/client-runtime/state/th
 import type { ThreadGroup } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { ListTreeIcon } from "lucide-react";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { create } from "zustand";
 
 import {
@@ -30,6 +30,13 @@ import {
 } from "./ui/dialog";
 import { Input } from "./ui/input";
 import { toastManager } from "./ui/toast";
+import { ThreadGroupIcon } from "./ProjectFavicon";
+
+const ProjectIconPickerDialog = lazy(() =>
+  import("./settings/ProjectIconPickerDialog").then((module) => ({
+    default: module.ProjectIconPickerDialog,
+  })),
+);
 
 type Thread = EnvironmentThreadShell;
 type Request =
@@ -57,6 +64,10 @@ export function ungrouped(threads: readonly Thread[]): GroupChange[] {
   return threads.flatMap((thread) => (thread.group ? [{ thread, group: null }] : []));
 }
 
+// Members carry the icon, and one that joined from an older client may lack it.
+const groupOf = (members: readonly Thread[]) =>
+  (members.find((thread) => thread.group?.icon) ?? members[0]!).group!;
+
 /**
  * The groups a menu offers for `threads`, by name: each group that does not hold all of them.
  * Null when a thread's machine has Thread groups off, so the menu has no group items.
@@ -65,7 +76,7 @@ export function joinableGroups(threads: readonly Thread[]): ThreadGroup[] | null
   if (!threads.every((thread) => readEnvironmentThreadGroupsEnabled(thread.environmentId)))
     return null;
   return [...threadGroups(filterVisibleThreadListThreads(readThreadShells())).values()]
-    .map((members) => members[0]!.group!)
+    .map(groupOf)
     .filter((group) => threads.some((thread) => thread.group?.id !== group.id))
     .toSorted((a, b) => a.name.localeCompare(b.name));
 }
@@ -106,8 +117,17 @@ function ThreadGroupDialog({ request }: { request: Request }) {
   const all = filterVisibleThreadListThreads(shells, {
     delegatedUnderParent: useDelegatedUnderParent(),
   });
-  const groups = [...threadGroups(all).values()].map((members) => members[0]!.group!);
+  const groups = [...threadGroups(all).values()].map(groupOf);
   const [name, setName] = useState(request.kind === "rename" ? request.group.name : "");
+  // The heading may miss the icon when a filter hides the member that holds it.
+  const [icon, setIcon] = useState(
+    request.kind === "rename"
+      ? (request.group.icon ??
+          shells.find((thread) => thread.group?.id === request.group.id && thread.group.icon)?.group
+            ?.icon)
+      : undefined,
+  );
+  const [pickingIcon, setPickingIcon] = useState(false);
   const [busy, setBusy] = useState(false);
   const setGroups = useSetThreadGroups();
   const removing = request.kind === "dissolve";
@@ -129,18 +149,14 @@ function ThreadGroupDialog({ request }: { request: Request }) {
   };
 
   const title =
-    request.kind === "rename"
-      ? gt`Rename group`
-      : removing
-        ? gt`Ungroup threads`
-        : gt`Add to group`;
+    request.kind === "rename" ? gt`Edit group` : removing ? gt`Ungroup threads` : gt`Add to group`;
   const submit = () => {
     if (busy) return;
     if (removing) return void apply(null);
     if (!name.trim()) return;
     void apply(
       request.kind === "rename"
-        ? { id: request.group.id, name: name.trim() }
+        ? { id: request.group.id, name: name.trim(), ...(icon ? { icon } : {}) }
         : (namedGroup ?? { id: randomUUID(), name: name.trim() }),
     );
   };
@@ -174,15 +190,39 @@ function ThreadGroupDialog({ request }: { request: Request }) {
           </DialogHeader>
           <DialogPanel>
             {removing ? null : (
-              <Input
-                aria-label={gt`Group name`}
-                autoFocus
-                placeholder={gt`Group name`}
-                value={name}
-                maxLength={80}
-                onChange={(event) => setName(event.target.value)}
-              />
+              <div className="flex gap-2">
+                {request.kind === "rename" ? (
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="outline"
+                    aria-label={gt`Choose group icon`}
+                    onClick={() => setPickingIcon(true)}
+                  >
+                    <ThreadGroupIcon icon={icon} className="size-4" />
+                  </Button>
+                ) : null}
+                <Input
+                  aria-label={gt`Group name`}
+                  autoFocus
+                  placeholder={gt`Group name`}
+                  value={name}
+                  maxLength={80}
+                  onChange={(event) => setName(event.target.value)}
+                />
+              </div>
             )}
+            {icon ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                className="mt-2"
+                onClick={() => setIcon(undefined)}
+              >
+                <T>Use default icon</T>
+              </Button>
+            ) : null}
             {request.kind === "add" && groups.length > 0 ? (
               <div className="mt-3 flex flex-col">
                 {groups
@@ -199,7 +239,10 @@ function ThreadGroupDialog({ request }: { request: Request }) {
                       onClick={() => void apply(g)}
                       className="flex h-9 cursor-pointer items-center gap-2 rounded-md px-2 text-left text-sm hover:bg-accent"
                     >
-                      <ListTreeIcon className="size-4 shrink-0 text-muted-foreground" />
+                      <ThreadGroupIcon
+                        icon={g.icon}
+                        className="size-4 shrink-0 text-muted-foreground"
+                      />
                       <span className="truncate">{g.name}</span>
                     </button>
                   ))}
@@ -222,6 +265,20 @@ function ThreadGroupDialog({ request }: { request: Request }) {
           </DialogFooter>
         </form>
       </DialogPopup>
+      {pickingIcon ? (
+        <Suspense fallback={null}>
+          <ProjectIconPickerDialog
+            current={icon ? { kind: "lucide", ...icon } : null}
+            projectName={name}
+            forGroup
+            open
+            onOpenChange={setPickingIcon}
+            onSelect={(next) => {
+              if (next.kind === "lucide") setIcon({ name: next.name, color: next.color });
+            }}
+          />
+        </Suspense>
+      ) : null}
     </Dialog>
   );
 }
