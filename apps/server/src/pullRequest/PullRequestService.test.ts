@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import type {
@@ -14,7 +15,7 @@ import type {
   PullRequestReviewerCapabilities,
 } from "@t3tools/contracts";
 import { DEFAULT_SERVER_SETTINGS } from "@t3tools/contracts/settings";
-import { ProjectId, PullRequestOperationError } from "@t3tools/contracts";
+import { ProjectId, PullRequestListResult, PullRequestOperationError } from "@t3tools/contracts";
 
 import {
   fakePullRequestProvider,
@@ -802,6 +803,34 @@ it.effect("keeps healthy repositories when one of them cannot be read", () =>
       result.errors.map((error) => error.projectTitle),
       ["broken"],
     );
+  }),
+);
+
+const encodeListResult = Schema.encodeUnknownSync(PullRequestListResult);
+it.effect("lists a host whose provider cannot say who is signed in", () =>
+  Effect.gen(function* () {
+    const service = yield* makeService({
+      projects: [
+        project({ id: "p1", title: "t3code", workspaceRoot: "/a", repository: "pingdotgg/t3code" }),
+      ],
+      providers: [
+        fakePullRequestProvider(SourceControlProviderKind.make("github"), {
+          getViewer: () => Effect.succeed(""),
+          listChangeRequests: () =>
+            Effect.succeed({
+              items: [changeRequest(1, "2026-07-02T00:00:00Z")],
+              truncated: false,
+              continues: true,
+            }),
+        }),
+      ],
+    });
+
+    const result = yield* service.list({ state: "open" });
+
+    assert.strictEqual(result.entries.length, 1);
+    assert.deepStrictEqual(result.errors, []);
+    assert.deepStrictEqual(encodeListResult(result).viewers, {});
   }),
 );
 
