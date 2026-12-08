@@ -22933,5 +22933,15 @@
   "fdce7a834dd0dc4e": "Öppna i eget fönster",
   "3c308ae0ad70a2b1": "Högerklicka på en tråd för att öppna den i ett eget fönster.",
   "d5955ff43dc976f4": "Fristående trådfönster",
-  "0419a86dcbff1088": "beta popout lossa flytande fristående tråd fönster"
+  "0419a86dcbff1088": "beta popout lossa flytande fristående tråd fönster",
+  "079c938b15263152": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["shown"], " tråd med pull request"],
+        "other": [["shown"], " trådar med pull request"]
+      }
+    ]
+  ]
 }

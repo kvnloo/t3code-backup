@@ -24725,5 +24725,17 @@
   "fdce7a834dd0dc4e": "Otwórz w osobnym oknie",
   "3c308ae0ad70a2b1": "Kliknij wątek prawym przyciskiem myszy, aby otworzyć go w osobnym oknie.",
   "d5955ff43dc976f4": "Osobne okna wątków",
-  "0419a86dcbff1088": "beta popout odłącz pływające osobne wątek okno"
+  "0419a86dcbff1088": "beta popout odłącz pływające osobne wątek okno",
+  "079c938b15263152": [
+    [
+      "count",
+      "plural",
+      {
+        "few": [["shown"], " wątki z pull requestem"],
+        "many": [["shown"], " wątków z pull requestem"],
+        "one": [["shown"], " wątek z pull requestem"],
+        "other": [["shown"], " wątku z pull requestem"]
+      }
+    ]
+  ]
 }
