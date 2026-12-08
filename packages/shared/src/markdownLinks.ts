@@ -968,7 +968,7 @@ function linkScanSource(text: string) {
 // (`[\[id\].tsx](...)`), so `\[` and `\]` never count. A blank line ends the paragraph and its labels.
 function visitLinkTails(
   text: string,
-  visit: (href: string, from: number, to: number, imageStart?: number) => void,
+  visit: (href: string, from: number, to: number, imageStart?: number, openStart?: number) => void,
 ) {
   const { markdown, boundaries } = linkScanSource(text);
   const scanDestination = markdownLinkDestinationScanner(markdown);
@@ -982,7 +982,9 @@ function visitLinkTails(
   }
   // Only punctuation forms an escape pair. A newline still starts a paragraph break.
   const bracket = /\\[!-/:-@[-`{-~]|!\[|[[\]]|`+|\n[ \t\r]*\n/g;
-  const openers: Array<number | { imageStart: number }> = [];
+  const openers: Array<
+    { readonly start: number; readonly generation: number } | { readonly imageStart: number }
+  > = [];
   let generation = 0;
   let boundaryIndex = 0;
   for (let match = bracket.exec(markdown); match; match = bracket.exec(markdown)) {
@@ -1007,18 +1009,26 @@ function visitLinkTails(
     } else if (match[0].startsWith("\n")) {
       openers.length = 0;
     } else if (match[0].endsWith("[")) {
-      openers.push(match[0] === "![" ? { imageStart: match.index } : generation);
+      openers.push(
+        match[0] === "![" ? { imageStart: match.index } : { start: match.index, generation },
+      );
     } else if (openers.length > 0) {
       const opener = openers.pop()!;
-      const imageStart = typeof opener === "number" ? undefined : opener.imageStart;
-      if (imageStart === undefined && opener !== generation) continue;
+      const imageStart = "imageStart" in opener ? opener.imageStart : undefined;
+      if (!("imageStart" in opener) && opener.generation !== generation) continue;
       const destination = scanDestination(match.index + 1);
       if (!destination || destination.end > nextBoundary) continue;
       // Deactivate older links without dropping enclosing image labels.
       if (imageStart === undefined) generation++;
       bracket.lastIndex = destination.end;
       const href = markdown.slice(destination.hrefStart, destination.hrefEnd);
-      visit(href, match.index + 1, destination.end, imageStart);
+      visit(
+        href,
+        match.index + 1,
+        destination.end,
+        imageStart,
+        "imageStart" in opener ? opener.imageStart : opener.start,
+      );
     }
   }
 }
@@ -1032,6 +1042,25 @@ export function extractMarkdownLinkHrefs(text: string): string[] {
     if (href) hrefs.push({ href, offset: from });
   });
   return hrefs.map(({ href }) => href);
+}
+
+/** Length of `text` with inline Markdown text links `[label](url)` counted by label alone. */
+export function markdownVisibleTextLength(text: string): number {
+  if (!text.includes("](")) return text.length;
+  const links: Array<{ readonly offset: number; readonly hiddenChars: number }> = [];
+  let maxImageStart = -1;
+  visitLinkTails(normalizeLoneCarriageReturns(text), (_href, from, to, imageStart, openStart) => {
+    if (imageStart !== undefined) {
+      while ((links.at(-1)?.offset ?? -Infinity) > imageStart) links.pop();
+      if (imageStart > maxImageStart) maxImageStart = imageStart;
+      return;
+    }
+    if (openStart !== undefined && maxImageStart > openStart) return;
+    links.push({ offset: from, hiddenChars: to - from + 2 });
+  });
+  let hidden = 0;
+  for (const link of links) hidden += link.hiddenChars;
+  return text.length - hidden;
 }
 
 export function resolveMarkdownFileLinkTarget(
