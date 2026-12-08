@@ -77,10 +77,10 @@ export const outlineGroupId = (rowId: string) => /^group:[a-z]+:(.+)$/.exec(rowI
 /** The section a heading's row id lists in. */
 export const outlineSection = (rowId: string) => /^group:([a-z]+):/.exec(rowId)?.[1];
 
-// One outline for each group in each section. `collapsed` holds group ids.
+// One outline for each group in each section.
 function sidebarOutlines(
   sections: ReadonlyArray<readonly [SidebarSection, readonly Thread[]]>,
-  collapsed: ReadonlySet<string>,
+  collapsed: (section: SidebarSection, groupId: string) => boolean,
   activeKey: string | null,
   projects: ReadonlyMap<string, string>,
   settledThreads: readonly Thread[],
@@ -103,7 +103,7 @@ function sidebarOutlines(
         partial:
           section === "settled" && (settledGroups.get(groupId)?.length ?? 0) > members.length,
         active: activeKey !== null && keys.includes(activeKey),
-        collapsed: collapsed.has(groupId),
+        collapsed: collapsed(section, groupId),
         differences: groupDifferences(members, projectKey),
         sharedWakeAt:
           section === "snoozed" && members.every((t) => t.snoozedUntil === members[0]!.snoozedUntil)
@@ -143,17 +143,27 @@ export function useSidebarOutlines(input: {
     CollapsedGroupIds,
   );
   // Opening a thread in a collapsed group shows the group and keeps the saved choice.
-  const [revealedGroupId, setRevealedGroupId] = useState<string | null>(null);
-  const collapsed = new Set(stored.filter((id) => id !== revealedGroupId));
-  const toggleGroup = (groupId: string) => {
-    if (collapsed.has(groupId)) {
-      setStored((ids) => ids.filter((id) => id !== groupId));
-    } else if (revealedGroupId === groupId && stored.includes(groupId)) {
-      setRevealedGroupId(null);
-    } else {
-      // The list can hide a group's threads, so ids it does not show stay saved. The cap bounds storage.
-      setStored((ids) => [...ids, groupId].slice(-MAX_COLLAPSED_GROUPS));
-    }
+  const [revealedId, setRevealedId] = useState<string | null>(null);
+  // Snoozed and Settled groups start collapsed, so they save `section:groupId` once expanded.
+  const storedKey = (section: SidebarSection, groupId: string) =>
+    section === "snoozed" || section === "settled" ? `${section}:${groupId}` : groupId;
+  const savedCollapsed = (section: SidebarSection, groupId: string) => {
+    const key = storedKey(section, groupId);
+    return key === groupId ? stored.includes(key) : !stored.includes(key);
+  };
+  const collapsed = (section: SidebarSection, groupId: string) =>
+    `group:${section}:${groupId}` !== revealedId && savedCollapsed(section, groupId);
+  const toggleGroup = (section: SidebarSection, groupId: string) => {
+    const key = storedKey(section, groupId);
+    const revealed = revealedId === `group:${section}:${groupId}`;
+    if (revealed) setRevealedId(null);
+    if (revealed && savedCollapsed(section, groupId)) return;
+    // The list can hide a group's threads, so ids it does not show stay saved. The cap bounds storage.
+    setStored((ids) =>
+      ids.includes(key)
+        ? ids.filter((id) => id !== key)
+        : [...ids, key].slice(-MAX_COLLAPSED_GROUPS),
+    );
   };
   const outlines = sidebarOutlines(
     input.sections,
@@ -163,11 +173,14 @@ export function useSidebarOutlines(input: {
     input.settledThreads,
   );
   // The route can arrive before its thread loads, so it stays pending until its row is listed.
+  // Keyed by heading too, so a closed section that opens later still reveals the open thread.
+  const routeOutline = routeKey ? outlines.get(routeKey) : undefined;
+  const routeState = `${routeKey}|${routeOutline?.id ?? ""}`;
   const [previousRoute, setPreviousRoute] = useState<string | null>(null);
-  if (previousRoute !== routeKey) {
-    const outline = routeKey ? outlines.get(routeKey) : null;
-    if (outline?.collapsed) setRevealedGroupId(outline.group.id);
-    if (routeKey === null || outline || threadKeys.includes(routeKey)) setPreviousRoute(routeKey);
+  if (previousRoute !== routeState) {
+    if (routeOutline?.collapsed) setRevealedId(routeOutline.id);
+    if (routeKey === null || routeOutline || threadKeys.includes(routeKey))
+      setPreviousRoute(routeState);
   }
   return {
     /** By thread key. */
@@ -179,11 +192,10 @@ export function useSidebarOutlines(input: {
       [...outlines.values()].map((outline) => [outline.group.id, outline]),
     ),
     toggleGroup,
-    orderedThreadKeys:
-      collapsed.size === 0
-        ? threadKeys
-        : // The open thread stays, so settling it still finds the thread after it.
-          threadKeys.filter((key) => key === routeKey || !outlines.get(key)?.collapsed),
+    // The open thread stays, so settling it still finds the thread after it.
+    orderedThreadKeys: threadKeys.filter(
+      (key) => key === routeKey || !outlines.get(key)?.collapsed,
+    ),
   };
 }
 
