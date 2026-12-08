@@ -22,10 +22,16 @@ export function threadGroups<T extends Grouped>(threads: readonly T[]) {
   return groups;
 }
 
-// Each block takes its highest member's position in the normal shelf order.
-export function adjacentGroupMembers<T extends Grouped>(threads: readonly T[]): readonly T[] {
+// Each block takes its highest member's position in the shelf order. With `groupsFirst`, the
+// blocks keep that order but list before every ungrouped thread.
+export function adjacentGroupMembers<T extends Grouped>(
+  threads: readonly T[],
+  groupsFirst = true,
+): readonly T[] {
   const groups = threadGroups(threads);
   if (groups.size === 0) return threads;
+  if (groupsFirst)
+    return [...groups.values()].flat().concat(threads.filter((thread) => !thread.group));
   const result: T[] = [];
   for (const thread of threads) {
     if (!thread.group) result.push(thread);

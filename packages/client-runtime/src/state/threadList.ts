@@ -394,6 +394,7 @@ export function deriveThreadListShelves<
   // A group's shown members list together under one heading, at its newest member's place.
   const visibleSettledThreads = adjacentGroupMembers(
     pagedSettled.length === input.settledThreads.length ? input.settledThreads : pagedSettled,
+    false,
   );
   const renderedSettledThreads = input.settledShelfExpanded
     ? visibleSettledThreads
