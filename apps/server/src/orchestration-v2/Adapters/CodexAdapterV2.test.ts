@@ -2720,9 +2720,20 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
-  it.effect("adds the session MCP server and gives stdio servers the thread id", () =>
+  it.effect.each([
+    { stagehandBrowser: false, browserToolsAvailable: true },
+    { stagehandBrowser: true, browserToolsAvailable: true },
+    { stagehandBrowser: true, browserToolsAvailable: false },
+  ])("adds authorized direct tools and passes thread ID to stdio servers for %j", (browser) =>
     Effect.gen(function* () {
       const scenario = "launch-mcp-servers";
+      const directTools = [
+        "t3_thread_wait",
+        "delegate_task",
+        ...(browser.stagehandBrowser && browser.browserToolsAvailable
+          ? ["browser_run", "browser_snapshot", "browser_screenshot"]
+          : []),
+      ];
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
         environmentId: EnvironmentId.make("environment-codex-mcp"),
         threadId: ThreadId.make(`thread-${scenario}`),
@@ -2730,7 +2741,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         providerInstanceId: ProviderInstanceId.make("codex"),
         endpoint: "http://127.0.0.1:43123/mcp",
         authorizationHeader: "Bearer secret-codex-token",
-        browserToolsAvailable: true,
+        ...browser,
       });
       const requests: Array<unknown> = [];
       const preamble = codexReplayPreamble({
@@ -2789,7 +2800,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
               url: "http://127.0.0.1:43123/mcp",
               tool_timeout_sec: 3_900,
               http_headers: { Authorization: "Bearer secret-codex-token" },
-              disabled_tools: ["t3_thread_wait", "delegate_task"],
+              disabled_tools: directTools,
             },
             "mcp_servers.t3-code-direct": {
               url: "http://127.0.0.1:43123/mcp",
@@ -2798,7 +2809,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
                 Authorization: "Bearer secret-codex-token",
                 "t3-direct-tools": "1",
               },
-              enabled_tools: ["t3_thread_wait", "delegate_task"],
+              enabled_tools: directTools,
               omit_tools_from: ["code_mode", "deferred"],
             },
           },
