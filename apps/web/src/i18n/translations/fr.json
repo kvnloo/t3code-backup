@@ -23416,6 +23416,5 @@
   "22061727f95c9104": "Script de contrôle",
   "b751a2090c6d9411": "S'exécute avant chaque exécution planifiée. L'agent ne démarre que si le script se termine avec 0.",
   "94f50e8b010fc2a3": ["Search ", ["scope"], "s"],
-  "8339fc19b56baaaa": ["Search ", ["scope"], "s…"],
-  "5f409011b22ab0f1": [["count"], " more, keep typing to narrow."]
+  "8339fc19b56baaaa": ["Search ", ["scope"], "s…"]
 }

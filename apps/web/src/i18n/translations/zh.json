@@ -21736,6 +21736,5 @@
   "22061727f95c9104": "门控脚本",
   "b751a2090c6d9411": "在每次计划运行前执行。仅当它以 0 退出时才启动代理。",
   "94f50e8b010fc2a3": ["Search ", ["scope"], "s"],
-  "8339fc19b56baaaa": ["Search ", ["scope"], "s…"],
-  "5f409011b22ab0f1": [["count"], " more, keep typing to narrow."]
+  "8339fc19b56baaaa": ["Search ", ["scope"], "s…"]
 }
