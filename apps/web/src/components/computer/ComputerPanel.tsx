@@ -6,7 +6,6 @@ import {
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   AuthOrchestrationOperateScope,
-  type ComputerApprovalDecision,
   type EnvironmentId,
   type SurfaceMediaConfig,
   type SurfaceMediaStatus,
@@ -16,13 +15,11 @@ import { useGT } from "gt-react";
 import {
   ActivityIcon,
   AlertTriangleIcon,
-  CheckIcon,
   HandIcon,
   MonitorIcon,
   PlayIcon,
   SettingsIcon,
   SquareIcon,
-  XIcon,
 } from "lucide-react";
 import {
   useEffect,
@@ -88,9 +85,6 @@ export function ComputerPanel({
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
 
   const controlComputer = useAtomCommand(computerEnvironment.control, { reportFailure: false });
-  const resolveApproval = useAtomCommand(computerEnvironment.resolveApproval, {
-    reportFailure: false,
-  });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
@@ -131,7 +125,6 @@ export function ComputerPanel({
   const [frameEnvId, setFrameEnvId] = useState<EnvironmentId | null>(null);
   const [showJournal, setShowJournal] = useState(false);
   const [busyControl, setBusyControl] = useState(false);
-  const [busyApprovalId, setBusyApprovalId] = useState<string | null>(null);
 
   const mediaConfig = mediaConfigEntry?.envId === environmentId ? mediaConfigEntry.value : null;
   const mediaStatus = mediaStatusEntry?.envId === environmentId ? mediaStatusEntry.value : null;
@@ -140,7 +133,7 @@ export function ComputerPanel({
   const enabled = snapshot?.enabled === true;
   const host = snapshot?.host;
   const control = snapshot?.control;
-  const pendingApprovals = snapshot?.pendingApprovals ?? [];
+  const hasPendingApproval = (snapshot?.pendingApprovals.length ?? 0) > 0;
   const journal = snapshot?.recentJournal ?? [];
 
   // Pause media subscription whenever the browser tab/window is hidden.
@@ -292,20 +285,6 @@ export function ComputerPanel({
     }
   };
 
-  const handleApproval = async (approvalId: string, decision: ComputerApprovalDecision) => {
-    if (busyApprovalId !== null) return;
-    setBusyApprovalId(approvalId);
-    const result = await resolveApproval({ environmentId, input: { approvalId, decision } });
-    setBusyApprovalId(null);
-    if (result._tag === "Failure") {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not resolve approval`,
-        description: String(squashAtomCommandFailure(result)),
-      });
-    }
-  };
-
   const handleCanvasMouseDown = (event: MouseEvent<HTMLCanvasElement>) => {
     if (!canOperate) return;
     canvasRef.current?.focus();
@@ -411,20 +390,22 @@ export function ComputerPanel({
           <Badge
             size="sm"
             variant={
-              control?.controller === "agent"
-                ? "info"
-                : control?.controller === "you" || control?.pausedByHandoff
-                  ? "warning"
+              hasPendingApproval || control?.controller === "you" || control?.pausedByHandoff
+                ? "warning"
+                : control?.controller === "agent"
+                  ? "info"
                   : "secondary"
             }
           >
-            {control?.pausedByHandoff
-              ? gt`Your turn`
-              : control?.controller === "agent"
-                ? gt`Agent driving`
-                : control?.controller === "you"
-                  ? gt`You're in control`
-                  : gt`Watching`}
+            {hasPendingApproval
+              ? gt`Needs approval`
+              : control?.pausedByHandoff
+                ? gt`Your turn`
+                : control?.controller === "agent"
+                  ? gt`Agent driving`
+                  : control?.controller === "you"
+                    ? gt`You're in control`
+                    : gt`Watching`}
           </Badge>
           <span className="truncate text-xs font-medium text-foreground">
             {mediaStatus?.activeApp ?? control?.activeApp ?? gt`Desktop`}
@@ -476,55 +457,6 @@ export function ComputerPanel({
           </Button>
         </div>
       </div>
-
-      {/* Pending Approvals */}
-      {pendingApprovals.length > 0 ? (
-        <div className="shrink-0 space-y-2 border-b border-border/80 bg-warning/10 px-3 py-2.5">
-          {pendingApprovals.map((approval) => (
-            <div
-              key={approval.approvalId}
-              className="flex flex-wrap items-center justify-between gap-2"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-medium text-foreground">
-                  {gt`Allow agent to control ${{ app: approval.appName }}?`}
-                </div>
-                <div className="truncate text-2xs text-muted-foreground">
-                  {approval.actionSummary}
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <Button
-                  size="xs"
-                  variant="default"
-                  disabled={!canOperate || busyApprovalId !== null}
-                  onClick={() => void handleApproval(approval.approvalId, "allow-thread")}
-                >
-                  <CheckIcon className="size-3.5" />
-                  <span>{gt`Allow`}</span>
-                </Button>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={!canOperate || busyApprovalId !== null}
-                  onClick={() => void handleApproval(approval.approvalId, "allow-always")}
-                >
-                  <span>{gt`Always`}</span>
-                </Button>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  aria-label={gt`Deny`}
-                  disabled={!canOperate || busyApprovalId !== null}
-                  onClick={() => void handleApproval(approval.approvalId, "deny")}
-                >
-                  <XIcon className="size-3.5" />
-                </Button>
-              </div>
-            </div>
-          ))}
-        </div>
-      ) : null}
 
       {/* Main Live Canvas + Optional Journal Drawer */}
       <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-muted/25">

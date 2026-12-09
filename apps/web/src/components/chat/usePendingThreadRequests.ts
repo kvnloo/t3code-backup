@@ -1,12 +1,16 @@
-import { msg } from "gt-react";
+import { msg, useGT } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { m } from "~/i18n/messages";
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
 import {
   AuthOrchestrationOperateScope,
+  AuthPreviewOperateScope,
+  PreviewAutomationClientId,
+  RuntimeRequestId,
+  type ComputerApprovalDecision,
   type EnvironmentId,
+  type ExternalBrowserOriginDecision,
   type ProviderApprovalDecision,
-  type RuntimeRequestId,
   type ScopedThreadRef,
   type ThreadId,
   type UserInputAttachments,
@@ -60,9 +64,13 @@ import {
 import {
   derivePendingApprovals,
   derivePendingUserInputs,
+  type PendingApproval,
   type PendingUserInput,
 } from "../../session-logic";
 import { readEnvironmentScope } from "../../state/session";
+import { computerEnvironment, useComputerSnapshot } from "../../state/computer";
+import { useExternalBrowserSnapshot } from "../../state/externalBrowser";
+import { previewEnvironment } from "../../state/preview";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useOrchestrationCommand } from "../../state/use-orchestration-command";
@@ -75,6 +83,17 @@ const EMPTY_PENDING_USER_INPUT_ANSWERS: Record<string, PendingUserInputDraftAnsw
 const NO_PENDING_REQUESTS = { approvals: [], userInputs: [] } as const;
 const NO_PENDING_APPROVALS: ReturnType<typeof derivePendingApprovals> = [];
 const NO_PENDING_USER_INPUTS: ReturnType<typeof derivePendingUserInputs> = [];
+const COMPUTER_APPROVAL_PREFIX = "computer-approval:";
+const EXTERNAL_BROWSER_APPROVAL_PREFIX = "external-browser-approval:";
+
+const mapProviderDecisionToSurface = (
+  decision: ProviderApprovalDecision,
+): ComputerApprovalDecision & ExternalBrowserOriginDecision =>
+  decision === "accept"
+    ? "allow-thread"
+    : decision === "acceptForSession"
+      ? "allow-always"
+      : "deny";
 
 interface PendingUserInputDraftScope {
   readonly environmentId: EnvironmentId;
@@ -298,15 +317,25 @@ export function usePendingThreadRequests(input: {
     composerRef,
     setThreadError,
   } = input;
+  const gt = useGT();
   const respondToThreadApproval = useOrchestrationCommand(threadEnvironment.respondToApproval, {
     reportFailure: false,
   });
+  const resolveComputerApproval = useAtomCommand(computerEnvironment.resolveApproval, {
+    reportFailure: false,
+  });
+  const resolveExternalBrowserApproval = useAtomCommand(
+    previewEnvironment.externalBrowserResolveOriginApproval,
+    { reportFailure: false },
+  );
   const respondToThreadUserInput = useOrchestrationCommand(threadEnvironment.respondToUserInput, {
     reportFailure: false,
   });
   const dismissThreadUserInput = useAtomCommand(threadEnvironment.dismissUserInput, {
     reportFailure: false,
   });
+  const computerSnapshot = useComputerSnapshot(environmentId);
+  const externalBrowserSnapshot = useExternalBrowserSnapshot(environmentId);
   const userInputResponsesInFlight = useRef(new Set<string>());
   // In the order the text went into the thread draft, which is how a copy is found again.
   const displacedAnswers = useRef<
@@ -332,12 +361,68 @@ export function usePendingThreadRequests(input: {
     serverProjection !== null && serverProjection.thread.id === activeThreadId
       ? derivePendingThreadRequests(serverProjection)
       : NO_PENDING_REQUESTS;
+  const computerApprovalsForThread =
+    activeThreadId !== null && computerSnapshot?.enabled
+      ? computerSnapshot.pendingApprovals.filter(
+          (item) => item.threadId === undefined || item.threadId === activeThreadId,
+        )
+      : [];
+  const externalBrowserApprovalsForThread =
+    activeThreadId !== null
+      ? externalBrowserSnapshot.hosts.flatMap((host) =>
+          host.pendingApprovals
+            .filter((item) => item.threadId === activeThreadId)
+            .map((item) => ({ hostLabel: host.label, approval: item })),
+        )
+      : [];
   // The projection changes on every streamed event, so shared empties keep the
   // composer and approval panel from re-rendering while nothing is pending.
-  const pendingApprovals =
-    pendingRequests.approvals.length === 0
-      ? NO_PENDING_APPROVALS
-      : derivePendingApprovals(pendingRequests.approvals);
+  let pendingApprovals: PendingApproval[] = NO_PENDING_APPROVALS;
+  if (
+    pendingRequests.approvals.length > 0 ||
+    computerApprovalsForThread.length > 0 ||
+    externalBrowserApprovalsForThread.length > 0
+  ) {
+    const surfaceApprovalOptions = [
+      {
+        decision: "decline" as const,
+        label: gt({ context: "verb, response to an approval request" })`Deny`,
+      },
+      {
+        decision: "accept" as const,
+        label: gt({ context: "verb, response to an approval request" })`Allow`,
+      },
+      {
+        decision: "acceptForSession" as const,
+        label: gt`Always allow`,
+      },
+    ];
+    pendingApprovals = [
+      ...derivePendingApprovals(pendingRequests.approvals),
+      ...computerApprovalsForThread.map((approval) => ({
+        requestId: RuntimeRequestId.make(`${COMPUTER_APPROVAL_PREFIX}${approval.approvalId}`),
+        requestKind: "mcp-elicitation" as const,
+        createdAt: approval.createdAt,
+        detail: gt`Allow control of ${{ app: approval.appName }}?`,
+        reason: approval.actionSummary,
+        appName: approval.appName,
+        responseCapability: "live" as const,
+        options: surfaceApprovalOptions,
+      })),
+      ...externalBrowserApprovalsForThread.map(({ hostLabel, approval }) => ({
+        requestId: RuntimeRequestId.make(
+          `${EXTERNAL_BROWSER_APPROVAL_PREFIX}${approval.clientId}:${approval.approvalId}`,
+        ),
+        requestKind: "mcp-elicitation" as const,
+        createdAt: approval.requestedAt,
+        detail: gt`Allow browser access to ${{ origin: approval.origin }}?`,
+        reason: approval.url,
+        appName: hostLabel,
+        responseCapability: "live" as const,
+        options: surfaceApprovalOptions,
+      })),
+    ];
+  }
   const pendingUserInputs =
     pendingRequests.userInputs.length === 0
       ? NO_PENDING_USER_INPUTS
@@ -365,13 +450,60 @@ export function usePendingThreadRequests(input: {
     decision: ProviderApprovalDecision,
     feedback?: string,
   ) => {
-    if (!activeThreadId || !readEnvironmentScope(environmentId, AuthOrchestrationOperateScope))
-      return;
+    if (!activeThreadId) return;
     if (
       pendingApprovals.find((approval) => approval.requestId === requestId)?.responseCapability !==
       "live"
     )
       return;
+
+    if (requestId.startsWith(COMPUTER_APPROVAL_PREFIX)) {
+      if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
+      const approvalId = requestId.slice(COMPUTER_APPROVAL_PREFIX.length);
+      setRespondingRequestIds((existing) =>
+        existing.includes(requestId) ? existing : [...existing, requestId],
+      );
+      const result = await resolveComputerApproval({
+        environmentId,
+        input: { approvalId, decision: mapProviderDecisionToSurface(decision) },
+      });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        setThreadError(
+          activeThreadId,
+          thrownErrorMessage(error, m) ?? m(msg("Failed to submit approval decision.")),
+        );
+      }
+      setRespondingRequestIds((existing) => existing.filter((id) => id !== requestId));
+      return result;
+    }
+
+    if (requestId.startsWith(EXTERNAL_BROWSER_APPROVAL_PREFIX)) {
+      if (!readEnvironmentScope(environmentId, AuthPreviewOperateScope)) return;
+      const payload = requestId.slice(EXTERNAL_BROWSER_APPROVAL_PREFIX.length);
+      const separatorIndex = payload.indexOf(":");
+      if (separatorIndex <= 0) return;
+      const clientId = PreviewAutomationClientId.make(payload.slice(0, separatorIndex));
+      const approvalId = payload.slice(separatorIndex + 1);
+      setRespondingRequestIds((existing) =>
+        existing.includes(requestId) ? existing : [...existing, requestId],
+      );
+      const result = await resolveExternalBrowserApproval({
+        environmentId,
+        input: { clientId, approvalId, decision: mapProviderDecisionToSurface(decision) },
+      });
+      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        setThreadError(
+          activeThreadId,
+          thrownErrorMessage(error, m) ?? m(msg("Failed to submit approval decision.")),
+        );
+      }
+      setRespondingRequestIds((existing) => existing.filter((id) => id !== requestId));
+      return result;
+    }
+
+    if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) return;
 
     setRespondingRequestIds((existing) =>
       existing.includes(requestId) ? existing : [...existing, requestId],

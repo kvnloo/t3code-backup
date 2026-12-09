@@ -3,7 +3,6 @@ import {
   AuthPreviewOperateScope,
   type EnvironmentId,
   type ExternalBrowserControlAction,
-  type ExternalBrowserOriginDecision,
   type ExternalBrowserTabSummary,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
@@ -179,7 +178,6 @@ export function ExternalBrowserBanner({ threadRef }: { readonly threadRef: Scope
   const canOperate = useEnvironmentScope(threadRef.environmentId, AuthPreviewOperateScope);
   const snapshot = useExternalBrowserSnapshot(threadRef.environmentId);
   const bindThread = useAtomCommand(previewEnvironment.externalBrowserBindThread);
-  const resolveApproval = useAtomCommand(previewEnvironment.externalBrowserResolveOriginApproval);
   const controlHost = useAtomCommand(previewEnvironment.externalBrowserControl);
   const setScreencast = useAtomCommand(previewEnvironment.externalBrowserSetScreencast);
 
@@ -196,30 +194,7 @@ export function ExternalBrowserBanner({ threadRef }: { readonly threadRef: Scope
     (boundHost ? threadTabs.find((entry) => entry.host.clientId === boundHost.clientId) : null) ??
     threadTabs[0] ??
     null;
-  const pendingApprovals = snapshot.hosts.flatMap((host) =>
-    host.pendingApprovals.filter((approval) => approval.threadId === threadRef.threadId),
-  );
   const handoffs = threadTabs.filter(({ tab }) => tab.handoffReason);
-  const [resolvingApprovalIds, setResolvingApprovalIds] = useState<ReadonlySet<string>>(
-    () => new Set(),
-  );
-
-  const decide = async (
-    approval: (typeof pendingApprovals)[number],
-    decision: ExternalBrowserOriginDecision,
-  ) => {
-    if (resolvingApprovalIds.has(approval.approvalId)) return;
-    setResolvingApprovalIds((ids) => new Set(ids).add(approval.approvalId));
-    await resolveApproval({
-      environmentId: threadRef.environmentId,
-      input: { clientId: approval.clientId, approvalId: approval.approvalId, decision },
-    });
-    setResolvingApprovalIds((ids) => {
-      const next = new Set(ids);
-      next.delete(approval.approvalId);
-      return next;
-    });
-  };
 
   const control = (entry: (typeof threadTabs)[number], action: ExternalBrowserControlAction) =>
     void controlHost({
@@ -370,50 +345,6 @@ export function ExternalBrowserBanner({ threadRef }: { readonly threadRef: Scope
               </div>
             </div>
           ))
-        : null}
-
-      {canOperate
-        ? pendingApprovals.map((approval) => {
-            const resolving = resolvingApprovalIds.has(approval.approvalId);
-            return (
-              <div
-                key={approval.approvalId}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs"
-              >
-                <div className="min-w-0">
-                  <div className="font-medium text-foreground">
-                    {gt`Allow agent to open ${{ origin: approval.origin }}?`}
-                  </div>
-                  <div className="truncate text-2xs text-muted-foreground">{approval.url}</div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    size="xs"
-                    disabled={resolving}
-                    onClick={() => void decide(approval, "allow-thread")}
-                  >
-                    {gt`Allow`}
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={resolving}
-                    onClick={() => void decide(approval, "allow-always")}
-                  >
-                    {gt`Always`}
-                  </Button>
-                  <Button
-                    size="xs"
-                    variant="destructive-outline"
-                    disabled={resolving}
-                    onClick={() => void decide(approval, "deny")}
-                  >
-                    {gt`Deny`}
-                  </Button>
-                </div>
-              </div>
-            );
-          })
         : null}
 
       {liveViewOpen && activeEntry ? (
