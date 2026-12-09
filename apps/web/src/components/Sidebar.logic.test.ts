@@ -605,13 +605,14 @@ describe("Working shelf (beta)", () => {
         group,
         ...(hidden ? { hidden: true } : {}),
       });
-      const heading = (group: string): SidebarListItem => ({
+      const heading = (group: string, collapsed = false): SidebarListItem => ({
         kind: "group",
         key: `heading:${group}`,
         section: "active",
         group,
+        ...(collapsed ? { collapsed: true } : {}),
       });
-      // G is open. H is collapsed, so its member draws no row.
+      // G is open. H is collapsed: its open thread h1 still draws a row, h2 does not.
       const grouped: readonly SidebarListItem[] = [
         marker("pinned-header"),
         marker("pinned-divider"),
@@ -620,8 +621,9 @@ describe("Working shelf (beta)", () => {
         member("g1", "G"),
         member("g2", "G"),
         row("b", "active"),
-        heading("H"),
-        member("h1", "H", true),
+        heading("H", true),
+        member("h1", "H"),
+        member("h2", "H", true),
         row("c", "active"),
         marker("settled-header"),
         row("s1", "settled"),
@@ -633,6 +635,7 @@ describe("Working shelf (beta)", () => {
         ["g2", "p"],
         ["b", "h"],
         ["h1", "m"],
+        ["h2", "n"],
         ["c", "t"],
       ]);
       const writable = new Set(keysById.keys());
@@ -644,7 +647,13 @@ describe("Working shelf (beta)", () => {
         { name: "out of its group", drag: "g2", over: "b", group: null, order: "g1 b g2" },
         { name: "last in its own group", drag: "g1", over: "g2", group: "G", order: "g2 g1 b" },
         { name: "above its own group", drag: "g1", over: "heading:G", group: null, order: "g1 g2" },
-        { name: "on a collapsed heading", drag: "c", over: "heading:H", group: "H", order: "c h1" },
+        {
+          name: "on a collapsed heading",
+          drag: "c",
+          over: "heading:H",
+          group: "H",
+          order: "c h1 h2",
+        },
       ])("a thread dropped $name ends in group $group", ({ drag, over, group, order }) => {
         const target = resolveSidebarDropTarget(grouped, drag, over)!;
         expect(target.group).toBe(group);
@@ -654,7 +663,7 @@ describe("Working shelf (beta)", () => {
           activeSection: "active",
           target,
           pinnedOrder: [],
-          activeOrder: ["a", "g1", "g2", "b", "h1", "c"],
+          activeOrder: ["a", "g1", "g2", "b", "h1", "h2", "c"],
           pinnedKeysById: new Map(),
           activeKeysById: keysById,
           reorderableKeys: writable,
@@ -670,6 +679,7 @@ describe("Working shelf (beta)", () => {
           ["g1", "G"],
           ["g2", "G"],
           ["h1", "H"],
+          ["h2", "H"],
         ]);
         if (group === null) groups.delete(drag);
         else groups.set(drag, group);
@@ -726,7 +736,7 @@ describe("Working shelf (beta)", () => {
       it("moves a group as one block, past another group and never into it", () => {
         expect(resolveSidebarDropTarget(grouped, "heading:G", "s1")).toBeNull();
         const target = resolveSidebarDropTarget(grouped, "heading:G", "heading:H")!;
-        expect(target.activeOrder).toEqual(["a", "b", "h1", "g1", "g2", "c"]);
+        expect(target.activeOrder).toEqual(["a", "b", "h1", "h2", "g1", "g2", "c"]);
         const assignments = planSidebarGroupMove({
           members: ["g1", "g2"],
           target,
@@ -751,7 +761,7 @@ describe("Working shelf (beta)", () => {
         const listed = [...grouped.slice(0, 2), marker("active-placeholder"), ...grouped.slice(2)];
         const top = sidebarMarkerId("active-placeholder");
         const target = resolveSidebarDropTarget(listed, "heading:G", top)!;
-        expect(target.activeOrder).toEqual(["g1", "g2", "a", "b", "h1", "c"]);
+        expect(target.activeOrder).toEqual(["g1", "g2", "a", "b", "h1", "h2", "c"]);
         expect(target.bounds).toEqual({ before: null, after: "a" });
         const [first, second] = planSidebarGroupMove({
           members: ["g1", "g2"],

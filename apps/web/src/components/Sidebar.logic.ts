@@ -240,6 +240,7 @@ export type SidebarListItem =
       readonly key: string;
       readonly section: SidebarSection;
       readonly group: string;
+      readonly collapsed?: true;
     }
   | { readonly kind: "marker"; readonly marker: SidebarListMarker };
 
@@ -313,9 +314,8 @@ export function resolveSidebarDropTarget(
       }
     }
   } else if (over.kind === "group" && !down && overIndex !== activeIndex) {
-    // The heading of a collapsed group has no member row to drop between.
-    const next = items[overIndex + 1];
-    if (!inGroup(next, over.group) || (next?.kind === "thread" && next.hidden)) at += 1;
+    // A drop on a collapsed heading, or one with no member row after it, lands under the heading.
+    if (over.collapsed || !inGroup(items[overIndex + 1], over.group)) at += 1;
   }
   const moved = [...rest.slice(0, at), ...block, ...rest.slice(at)];
   const section = sectionAtSidebarSlot(moved, at);
