@@ -31,6 +31,7 @@ export type SettingsPath =
   | "/settings/tools"
   | "/settings/threads"
   | "/settings/browser"
+  | "/settings/computer"
   | "/settings/devices"
   | "/settings/scheduled-tasks"
   | "/settings/source-control"
@@ -112,6 +113,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/providers": msg("Providers"),
   "/settings/threads": msg("Threads"),
   "/settings/browser": msg("Browser"),
+  "/settings/computer": msg("Computer"),
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/tools": msg("Tools"),
@@ -162,6 +164,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
       "/settings/tools",
       "/settings/threads",
       "/settings/browser",
+      "/settings/computer",
       "/settings/devices",
       "/settings/scheduled-tasks",
     ],
@@ -1261,6 +1264,27 @@ const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("allow simulator emulator ios android drive tools sessions")],
   },
   {
+    id: "computer-enable",
+    title: msg("Enable Computer Use"),
+    to: "/settings/computer",
+    targetId: "computer-enable",
+    searchTerms: [msg("computer use cua desktop native apps automatic install driver")],
+  },
+  {
+    id: "computer-remote-control",
+    title: msg("Allow linked environments"),
+    to: "/settings/computer",
+    targetId: "computer-remote-control",
+    searchTerms: [msg("remote computer control peer link tailscale t3 connect")],
+  },
+  {
+    id: "computer-macos-permissions",
+    title: msg("macOS permissions"),
+    to: "/settings/computer",
+    targetId: "computer-macos-permissions",
+    searchTerms: [msg("screen recording accessibility tcc permission helper")],
+  },
+  {
     id: "device-hub",
     title: msg("Use devices"),
     to: "/settings/devices",
@@ -1663,6 +1687,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/providers": null,
   "/settings/threads": null,
   "/settings/browser": null,
+  "/settings/computer": null,
   "/settings/devices": null,
   "/settings/source-control": "environment-defaults",
   "/settings/worktrees": "project-defaults",

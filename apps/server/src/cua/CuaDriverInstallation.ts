@@ -1,5 +1,6 @@
 // @effect-diagnostics nodeBuiltinImport:off - Effect has no incremental digest.
 import * as EffectNodeStream from "@effect/platform-node/NodeStream";
+import { type CuaInstallStatus } from "@t3tools/contracts";
 import { cuaDriverRelease, type CuaDriverRelease } from "@t3tools/shared/cuaDriverRelease";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Context from "effect/Context";
@@ -43,6 +44,14 @@ export class CuaDriverInstallation extends Context.Service<
   {
     /** Path of the installed executable, installing it first when missing. */
     readonly executable: Effect.Effect<string, CuaDriverInstallError>;
+    /** Current installation state and download progress. */
+    readonly status: Effect.Effect<CuaInstallStatus>;
+    /** Proactively install (or reinstall) the pinned release and return its resulting status. */
+    readonly ensureInstalled: (options?: {
+      readonly reinstall?: boolean | undefined;
+    }) => Effect.Effect<CuaInstallStatus>;
+    /** Subscribe to installation progress updates. */
+    readonly onStatusChange: (listener: (status: CuaInstallStatus) => void) => () => void;
   }
 >()("t3/cua/CuaDriverInstallation") {}
 
@@ -60,6 +69,33 @@ export const make = Effect.fn("CuaDriverInstallation.make")(function* (options: 
     options.release === undefined ? cuaDriverRelease(platform, arch) : options.release;
   const installRoot = path.join(options.baseDir, "tools", "cua-driver");
   const gate = yield* Semaphore.make(1);
+  const listeners = new Set<(status: CuaInstallStatus) => void>();
+  let currentStatus: CuaInstallStatus =
+    release === null
+      ? {
+          state: "unsupported",
+          detail: `Cua publishes no driver for ${platform}-${arch}.`,
+        }
+      : {
+          state: "not-installed",
+          version: release.version,
+          totalBytes: release.bytes,
+        };
+  let lastProgressEmitMs = 0;
+
+  const setStatus = (next: CuaInstallStatus, force = true) => {
+    currentStatus = next;
+    const now = performance.now();
+    if (!force && now - lastProgressEmitMs < 200) return;
+    lastProgressEmitMs = now;
+    for (const listener of listeners) {
+      try {
+        listener(next);
+      } catch {
+        // Best-effort progress listeners.
+      }
+    }
+  };
 
   // The version directory appears by one rename of a fully unpacked tree, so
   // its executable is the complete-install marker.
@@ -78,6 +114,15 @@ export const make = Effect.fn("CuaDriverInstallation.make")(function* (options: 
         .pipe(Effect.flatMap(HttpClientResponse.filterStatusOk));
       const hash = NodeCrypto.createHash("sha256");
       let bytes = 0;
+      setStatus(
+        {
+          state: "downloading",
+          version: release.version,
+          downloadedBytes: 0,
+          totalBytes: release.bytes,
+        },
+        true,
+      );
       yield* response.stream.pipe(
         Stream.tap((chunk) =>
           Effect.suspend(() => {
@@ -90,6 +135,15 @@ export const make = Effect.fn("CuaDriverInstallation.make")(function* (options: 
               );
             }
             hash.update(chunk);
+            setStatus(
+              {
+                state: "downloading",
+                version: release.version,
+                downloadedBytes: bytes,
+                totalBytes: release.bytes,
+              },
+              false,
+            );
             return Effect.void;
           }),
         ),
@@ -194,6 +248,15 @@ export const make = Effect.fn("CuaDriverInstallation.make")(function* (options: 
       const archivePath = path.join(staging, release.archiveName);
       const unpacked = path.join(staging, "driver");
       yield* download(release, archivePath);
+      setStatus(
+        {
+          state: "extracting",
+          version: release.version,
+          downloadedBytes: release.bytes,
+          totalBytes: release.bytes,
+        },
+        true,
+      );
       yield* release.format === "zip"
         ? extractZip(archivePath, unpacked)
         : extractTar(archivePath, unpacked);
@@ -219,21 +282,99 @@ export const make = Effect.fn("CuaDriverInstallation.make")(function* (options: 
     Effect.mapError(wrapFailure("Could not save Cua Driver in T3's home directory.")),
   );
 
-  const executable = gate.withPermit(
-    Effect.gen(function* () {
-      if (release === null) {
-        return yield* new CuaDriverInstallError({
-          detail: `Cua publishes no driver for ${platform}-${arch}.`,
-        });
-      }
-      const existing = yield* installed(release);
-      if (Option.isSome(existing)) return existing.value;
-      yield* Effect.logInfo("Installing Cua Driver.", { version: release.version });
-      return yield* install(release);
-    }),
-  );
+  const runInstallLocked = (reinstall: boolean) =>
+    gate.withPermit(
+      Effect.gen(function* () {
+        if (release === null) {
+          const unsupported: CuaInstallStatus = {
+            state: "unsupported",
+            detail: `Cua publishes no driver for ${platform}-${arch}.`,
+          };
+          setStatus(unsupported, true);
+          return yield* new CuaDriverInstallError({
+            detail: `Cua publishes no driver for ${platform}-${arch}.`,
+          });
+        }
+        if (!reinstall) {
+          const existing = yield* installed(release);
+          if (Option.isSome(existing)) {
+            setStatus({ state: "installed", version: release.version }, true);
+            return existing.value;
+          }
+        }
+        yield* Effect.logInfo("Installing Cua Driver.", { version: release.version, reinstall });
+        return yield* install(release).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              setStatus({ state: "installed", version: release.version }, true);
+            }),
+          ),
+          Effect.tapError((error) =>
+            Effect.sync(() => {
+              setStatus(
+                {
+                  state: "error",
+                  version: release.version,
+                  detail: error.message,
+                },
+                true,
+              );
+            }),
+          ),
+        );
+      }),
+    );
 
-  return CuaDriverInstallation.of({ executable });
+  const executable = runInstallLocked(false);
+
+  const status = Effect.gen(function* () {
+    if (release === null) return currentStatus;
+    if (currentStatus.state === "downloading" || currentStatus.state === "extracting") {
+      return currentStatus;
+    }
+    const existing = yield* installed(release);
+    if (Option.isSome(existing)) {
+      if (currentStatus.state !== "installed") {
+        currentStatus = { state: "installed", version: release.version };
+      }
+      return currentStatus;
+    }
+    if (currentStatus.state === "installed") {
+      currentStatus = {
+        state: "not-installed",
+        version: release.version,
+        totalBytes: release.bytes,
+      };
+    }
+    return currentStatus;
+  });
+
+  const ensureInstalled = (installOptions?: { readonly reinstall?: boolean | undefined }) =>
+    runInstallLocked(installOptions?.reinstall === true).pipe(
+      Effect.as<CuaInstallStatus>({
+        state: "installed",
+        ...(release !== null ? { version: release.version } : {}),
+      }),
+      Effect.catch((error) =>
+        Effect.succeed<CuaInstallStatus>({
+          state: release === null ? "unsupported" : "error",
+          ...(release !== null ? { version: release.version } : {}),
+          detail: error.message,
+        }),
+      ),
+    );
+
+  return CuaDriverInstallation.of({
+    executable,
+    status,
+    ensureInstalled,
+    onStatusChange: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  });
 });
 
 export const layer = Layer.effect(

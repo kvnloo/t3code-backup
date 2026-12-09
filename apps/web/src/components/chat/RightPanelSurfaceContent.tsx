@@ -46,6 +46,9 @@ const DiffPanel = lazy(() => import("../DiffPanel"));
 const DevicePanel = lazy(() =>
   import("../device/DevicePanel").then((module) => ({ default: module.DevicePanel })),
 );
+const ComputerPanel = lazy(() =>
+  import("../computer/ComputerPanel").then((module) => ({ default: module.ComputerPanel })),
+);
 const FilePreviewPanel = lazy(() => import("../files/FilePreviewPanel"));
 const PullRequestDetailPanel = lazy(() => trackRequiredChunkLoad(loadPullRequestDetailPanel));
 const IssueDetailPanel = lazy(() => trackRequiredChunkLoad(loadIssueDetailPanel));
@@ -290,6 +293,12 @@ export function RightPanelSurfaceContent(props: {
           }
           onClose={() => onCloseSurface(surface)}
         />
+      );
+    case "computer":
+      return (
+        <Suspense fallback={null}>
+          <ComputerPanel environmentId={props.environmentId} visible={visible} />
+        </Suspense>
       );
     case "device":
       return (

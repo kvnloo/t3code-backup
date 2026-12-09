@@ -152,6 +152,7 @@ describe("DesktopTelemetryPublisher", () => {
             layerElectronApp([]),
             layerPower,
             layerHistory,
+            Layer.mock(ElectronShell.ElectronShell, {}),
             Layer.mock(DesktopShellEnvironment.DesktopShellEnvironment, { updates: Stream.empty }),
           ),
         ),

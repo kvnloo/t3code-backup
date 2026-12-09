@@ -119,6 +119,7 @@ import {
 import { BrowserPreviewScreen, useOpenBrowserPreview } from "../browser/BrowserPreviewScreen.tsx";
 import { LocalPreviewScreen } from "../browser/LocalPreviewScreen.tsx";
 import { ExternalBrowserCard } from "../browser/ExternalBrowserCard.tsx";
+import { ComputerCard } from "../computer/ComputerCard.tsx";
 import { ThreadBrowserFloat } from "../browser/ThreadBrowserFloat.tsx";
 import { DevicePreviewScreen } from "../devices/DevicePreviewScreen.tsx";
 import { ThreadFilesInspectorPane } from "../files/FilesScreen.tsx";
@@ -1617,6 +1618,7 @@ export function ThreadScreen(props?: { readonly inspectorPreview?: ThreadInspect
                   <ChildThreadApprovals threadRef={threadRef} />
                   <ThreadGuestShareBar threadRef={threadRef} canOperateThread={canOperate} />
                   <ExternalBrowserCard environmentId={environmentId} threadId={threadId} />
+                  <ComputerCard environmentId={environmentId} threadId={threadId} />
                   <ThreadSideChatsRow environmentId={environmentId} threadId={threadId} />
                   <BackgroundWorkLine threadRef={threadRef} canOperate={canOperate} />
                   <ThreadInlineWorkflowCards threadRef={threadRef} />

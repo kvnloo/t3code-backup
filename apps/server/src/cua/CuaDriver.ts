@@ -3,6 +3,7 @@ import * as NodeModule from "node:module";
 import type {
   CuaDriverMcpConfiguration,
   CuaHostStatus,
+  CuaInstallStatus,
   DesktopCuaDriverReport,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -156,8 +157,20 @@ export class CuaDriver extends Context.Service<
     /** Why the last start failed, until a later start succeeds. */
     readonly lastFailure: Effect.Effect<Option.Option<string>>;
     readonly status: Effect.Effect<CuaHostStatus>;
+    readonly ensureInstalled: (options?: {
+      readonly reinstall?: boolean | undefined;
+    }) => Effect.Effect<CuaHostStatus>;
+    readonly onStatusChange: (listener: () => void) => () => void;
   }
 >()("t3/cua/CuaDriver") {}
+
+export interface CuaDriverInstallControls {
+  readonly status: Effect.Effect<CuaInstallStatus>;
+  readonly ensureInstalled: (options?: {
+    readonly reinstall?: boolean | undefined;
+  }) => Effect.Effect<CuaInstallStatus>;
+  readonly onStatusChange?: (listener: (status: CuaInstallStatus) => void) => () => void;
+}
 
 export interface CuaDriverHost {
   readonly start: Effect.Effect<CuaDriverMcpConfiguration, CuaDriverError>;
@@ -171,6 +184,7 @@ const STOP_TIMEOUT = "5 seconds";
 /** One environment owns the host; cancelling a session only cancels its wait. */
 export const make = Effect.fn("CuaDriver.make")(function* (
   createHost: Effect.Effect<CuaDriverHost, CuaDriverError>,
+  installControls?: CuaDriverInstallControls,
 ) {
   const settings = yield* ServerSettings.ServerSettingsService;
   const changes = yield* settings.subscribeChanges;
@@ -181,6 +195,20 @@ export const make = Effect.fn("CuaDriver.make")(function* (
   const scope = yield* Effect.scope;
   const workers = yield* Scope.fork(scope);
   const mutex = yield* Semaphore.make(1);
+  const statusListeners = new Set<() => void>();
+  const notifyStatus = () => {
+    for (const listener of statusListeners) {
+      try {
+        listener();
+      } catch {
+        // Best-effort status listeners.
+      }
+    }
+  };
+  if (installControls?.onStatusChange !== undefined) {
+    const unsubscribeInstall = installControls.onStatusChange(() => notifyStatus());
+    yield* Effect.addFinalizer(() => Effect.sync(unsubscribeInstall));
+  }
   type Attempt = {
     readonly ready: Deferred.Deferred<Option.Option<CuaDriverMcpConfiguration>>;
     host?: CuaDriverHost;
@@ -212,6 +240,7 @@ export const make = Effect.fn("CuaDriver.make")(function* (
         yield* Deferred.succeed(previous.ready, Option.none());
         yield* stop(previous);
       }
+      notifyStatus();
     }),
   );
 
@@ -222,7 +251,15 @@ export const make = Effect.fn("CuaDriver.make")(function* (
   );
   yield* changes.pipe(
     Stream.map((value) => value.enableCua),
-    Stream.runForEach((enabled) => (enabled ? Effect.void : revoke)),
+    Stream.changes,
+    Stream.runForEach((isEnabled) =>
+      isEnabled
+        ? (installControls !== undefined
+            ? installControls.ensureInstalled().pipe(Effect.ignore)
+            : Effect.void
+          ).pipe(Effect.andThen(Effect.sync(notifyStatus)), Effect.forkIn(workers), Effect.asVoid)
+        : revoke,
+    ),
     Effect.forkIn(workers, { startImmediately: true }),
   );
 
@@ -252,6 +289,7 @@ export const make = Effect.fn("CuaDriver.make")(function* (
           }
           lastFailure = undefined;
           attempt.running = true;
+          notifyStatus();
           yield* Deferred.succeed(attempt.ready, Option.some(mcp));
         }),
       );
@@ -273,6 +311,7 @@ export const make = Effect.fn("CuaDriver.make")(function* (
               if (current === attempt) {
                 current = undefined;
                 lastFailure = attempt.failure ?? "Cua Driver could not start.";
+                notifyStatus();
               }
               yield* stop(attempt);
               yield* Deferred.succeed(attempt.ready, Option.none());
@@ -304,16 +343,41 @@ export const make = Effect.fn("CuaDriver.make")(function* (
   });
 
   const platform = yield* HostProcess.Platform;
+  const readStatus = Effect.gen(function* () {
+    const install = installControls !== undefined ? yield* installControls.status : undefined;
+    return {
+      platform:
+        platform === "darwin" || platform === "linux" || platform === "win32" ? platform : "other",
+      running: current?.running === true,
+      ...(install !== undefined ? { install } : {}),
+      ...(lastFailure === undefined ? {} : { failure: lastFailure }),
+    } satisfies CuaHostStatus;
+  });
+
   return CuaDriver.of({
     enabled: enabled,
     acquire,
     lastFailure: Effect.sync(() => Option.fromNullishOr(lastFailure)),
-    status: Effect.sync(() => ({
-      platform:
-        platform === "darwin" || platform === "linux" || platform === "win32" ? platform : "other",
-      running: current?.running === true,
-      ...(lastFailure === undefined ? {} : { failure: lastFailure }),
-    })),
+    status: readStatus,
+    ensureInstalled: Effect.fn("CuaDriver.ensureInstalled")(function* (options) {
+      if (options?.reinstall === true) {
+        yield* revoke;
+      }
+      if (installControls !== undefined) {
+        yield* installControls.ensureInstalled(options);
+      }
+      if (yield* enabled) {
+        yield* acquire.pipe(Effect.ignore);
+      }
+      notifyStatus();
+      return yield* readStatus;
+    }),
+    onStatusChange: (listener) => {
+      statusListeners.add(listener);
+      return () => {
+        statusListeners.delete(listener);
+      };
+    },
   });
 });
 
@@ -521,7 +585,10 @@ export const layer = Layer.effect(
     // The desktop host owns the driver it bundles. Elsewhere an explicit
     // executable wins, then the pinned release T3 downloads on first use.
     if (config.mode === "desktop" && config.desktopTelemetryControlFd !== undefined) {
-      return yield* make(yield* makeDesktopHostFactory());
+      return yield* make(yield* makeDesktopHostFactory(), {
+        status: Effect.succeed({ state: "bundled" as const }),
+        ensureInstalled: () => Effect.succeed({ state: "bundled" as const }),
+      });
     }
     const override = Option.getOrUndefined(
       yield* Config.String("T3CODE_CUA_DRIVER_PATH").pipe(Config.option),
@@ -535,6 +602,17 @@ export const layer = Layer.effect(
           Effect.provideService(Path.Path, path),
         ),
       ),
+      override
+        ? {
+            status: Effect.succeed({ state: "installed" as const, detail: override }),
+            ensureInstalled: () =>
+              Effect.succeed({ state: "installed" as const, detail: override }),
+          }
+        : {
+            status: installation.status,
+            ensureInstalled: installation.ensureInstalled,
+            onStatusChange: installation.onStatusChange,
+          },
     );
   }),
 ).pipe(Layer.provide(CuaDriverInstallation.layer));

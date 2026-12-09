@@ -32,6 +32,10 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.externalBrowserControl]: AuthPreviewOperateScope,
   [WS_METHODS.externalBrowserSetScreencast]: AuthPreviewOperateScope,
   [WS_METHODS.externalBrowserInstall]: AuthAccessWriteScope,
+  [WS_METHODS.computerInstall]: AuthSettingsWriteScope,
+  [WS_METHODS.computerControl]: AuthOrchestrationOperateScope,
+  [WS_METHODS.computerResolveApproval]: AuthOrchestrationOperateScope,
+  [WS_METHODS.surfaceRevokeGrant]: AuthOrchestrationOperateScope,
   // Stopping a server signals its processes, as closing a terminal does.
   [WS_METHODS.previewStopLocalServer]: AuthTerminalOperateScope,
   [WS_METHODS.serverRunStorageCleanup]: AuthSettingsWriteScope,

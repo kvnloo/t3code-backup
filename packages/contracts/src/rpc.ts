@@ -383,6 +383,16 @@ import {
   ExternalBrowserSetScreencastInput,
 } from "./externalBrowser.ts";
 import {
+  ComputerControlError,
+  ComputerControlInput,
+  ComputerEvent,
+  ComputerInstallInput,
+  ComputerResolveApprovalInput,
+  ComputerStateSnapshot,
+} from "./computer.ts";
+import { CuaApplication, CuaHostStatus } from "./cua.ts";
+import { SurfaceError, SurfaceListGrantsResult, SurfaceRevokeGrantInput } from "./surface.ts";
+import {
   DeviceActionInput,
   DeviceCloseInput,
   DeviceConfigureInput,
@@ -626,6 +636,14 @@ export const WS_METHODS = {
   externalBrowserSetScreencast: "externalBrowser.setScreencast",
   externalBrowserInstall: "externalBrowser.install",
 
+  computerStatus: "computer.status",
+  computerInstall: "computer.install",
+  computerListApps: "computer.listApps",
+  computerControl: "computer.control",
+  computerResolveApproval: "computer.resolveApproval",
+  surfaceListGrants: "surface.listGrants",
+  surfaceRevokeGrant: "surface.revokeGrant",
+
   deviceConfigure: "device.configure",
   deviceList: "device.list",
   deviceTestHost: "device.testHost",
@@ -797,6 +815,7 @@ export const WS_METHODS = {
   subscribeTerminalMetadata: "subscribeTerminalMetadata",
   subscribePreviewEvents: "subscribePreviewEvents",
   subscribeExternalBrowserEvents: "subscribeExternalBrowserEvents",
+  subscribeComputerEvents: "subscribeComputerEvents",
   subscribeHtmlPreviewTheme: "subscribeHtmlPreviewTheme",
   subscribeDiscoveredLocalServers: "subscribeDiscoveredLocalServers",
   subscribeDeviceState: "subscribeDeviceState",
@@ -2285,6 +2304,53 @@ const WsSubscribeExternalBrowserEventsRpc = Rpc.make(WS_METHODS.subscribeExterna
   stream: true,
 });
 
+const WsComputerStatusRpc = Rpc.make(WS_METHODS.computerStatus, {
+  payload: Schema.Struct({}),
+  success: ComputerStateSnapshot,
+  error: Schema.Union([ComputerControlError, EnvironmentAuthorizationError]),
+});
+
+const WsComputerInstallRpc = Rpc.make(WS_METHODS.computerInstall, {
+  payload: ComputerInstallInput,
+  success: CuaHostStatus,
+  error: Schema.Union([ComputerControlError, EnvironmentAuthorizationError]),
+});
+
+const WsComputerListAppsRpc = Rpc.make(WS_METHODS.computerListApps, {
+  payload: Schema.Struct({}),
+  success: Schema.Array(CuaApplication),
+  error: Schema.Union([ComputerControlError, EnvironmentAuthorizationError]),
+});
+
+const WsComputerControlRpc = Rpc.make(WS_METHODS.computerControl, {
+  payload: ComputerControlInput,
+  success: ComputerStateSnapshot,
+  error: Schema.Union([ComputerControlError, EnvironmentAuthorizationError]),
+});
+
+const WsComputerResolveApprovalRpc = Rpc.make(WS_METHODS.computerResolveApproval, {
+  payload: ComputerResolveApprovalInput,
+  error: Schema.Union([ComputerControlError, EnvironmentAuthorizationError]),
+});
+
+const WsSubscribeComputerEventsRpc = Rpc.make(WS_METHODS.subscribeComputerEvents, {
+  payload: Schema.Struct({}),
+  success: ComputerEvent,
+  error: EnvironmentAuthorizationError,
+  stream: true,
+});
+
+const WsSurfaceListGrantsRpc = Rpc.make(WS_METHODS.surfaceListGrants, {
+  payload: Schema.Struct({}),
+  success: SurfaceListGrantsResult,
+  error: Schema.Union([SurfaceError, EnvironmentAuthorizationError]),
+});
+
+const WsSurfaceRevokeGrantRpc = Rpc.make(WS_METHODS.surfaceRevokeGrant, {
+  payload: SurfaceRevokeGrantInput,
+  error: Schema.Union([SurfaceError, EnvironmentAuthorizationError]),
+});
+
 const WsSubscribeDiscoveredLocalServersRpc = Rpc.make(WS_METHODS.subscribeDiscoveredLocalServers, {
   payload: Schema.Struct({
     configuredUrls: Schema.optional(ConfiguredLocalServerUrls),
@@ -2990,6 +3056,14 @@ export const WsRpcGroup = RpcGroup.make(
   WsExternalBrowserSetScreencastRpc,
   WsExternalBrowserInstallRpc,
   WsSubscribeExternalBrowserEventsRpc,
+  WsComputerStatusRpc,
+  WsComputerInstallRpc,
+  WsComputerListAppsRpc,
+  WsComputerControlRpc,
+  WsComputerResolveApprovalRpc,
+  WsSubscribeComputerEventsRpc,
+  WsSurfaceListGrantsRpc,
+  WsSurfaceRevokeGrantRpc,
   WsSubscribeDiscoveredLocalServersRpc,
   WsDeviceConfigureRpc,
   WsDeviceListRpc,

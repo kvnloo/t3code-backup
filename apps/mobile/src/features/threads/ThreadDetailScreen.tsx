@@ -240,6 +240,7 @@ import { ComposerQueuedEditBanner } from "./ComposerQueuedEdit";
 import { useThreadQueuedCount } from "./ThreadQueueControl";
 import { ThreadGuestShareBar } from "./ThreadGuestShareBar";
 import { ExternalBrowserCard } from "../browser/ExternalBrowserCard";
+import { ComputerCard } from "../computer/ComputerCard";
 import { ThreadSideChatsRow } from "./ThreadSideChatsRow";
 import { ReadAloudBar } from "../read-aloud/ReadAloudBar";
 import type { ThreadContentPresentation } from "./threadContentPresentation";
@@ -1929,10 +1930,16 @@ function ThreadDetailBody(
                       canOperateThread={props.canOperateThread}
                     />
                     {props.draftMode ? null : (
-                      <ExternalBrowserCard
-                        environmentId={props.environmentId}
-                        threadId={props.selectedThread.id}
-                      />
+                      <>
+                        <ExternalBrowserCard
+                          environmentId={props.environmentId}
+                          threadId={props.selectedThread.id}
+                        />
+                        <ComputerCard
+                          environmentId={props.environmentId}
+                          threadId={props.selectedThread.id}
+                        />
+                      </>
                     )}
                     {props.draftMode ? null : (
                       <ThreadSideChatsRow

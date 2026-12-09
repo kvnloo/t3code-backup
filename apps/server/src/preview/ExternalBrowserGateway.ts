@@ -54,6 +54,8 @@ import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import { requestUrl } from "../requestUrl.ts";
 import { forkParked } from "../serverActivation.ts";
+import * as SurfaceMediaHub from "../surface/SurfaceMediaHub.ts";
+import * as SurfacePolicy from "../surface/SurfacePolicy.ts";
 
 const MAX_INBOUND_FRAME_BYTES = 6 * 1024 * 1024;
 const MAX_SOCKET_BUFFER_BYTES = 8 * 1024 * 1024;
@@ -490,8 +492,30 @@ const make = Effect.gen(function* ExternalBrowserGatewayMake() {
     );
   });
 
+  const mediaHub = yield* Effect.serviceOption(SurfaceMediaHub.SurfaceMediaHub);
+  const surfacePolicy = yield* Effect.serviceOption(SurfacePolicy.SurfacePolicyService);
   const resolveOriginApproval: ExternalBrowserGateway["Service"]["resolveOriginApproval"] =
     Effect.fn("ExternalBrowserGateway.resolveOriginApproval")(function* (input) {
+      if (
+        Option.isSome(surfacePolicy) &&
+        (input.decision === "allow-thread" || input.decision === "allow-always")
+      ) {
+        const current = yield* SynchronizedRef.get(stateRef);
+        const host = current.hosts.get(input.clientId);
+        const approval = host?.pendingApprovals.find(
+          (item) => item.approvalId === input.approvalId,
+        );
+        if (approval !== undefined) {
+          yield* surfacePolicy.value.grant({
+            surface: "browser",
+            target: approval.origin,
+            targetLabel: approval.origin,
+            tier: "act",
+            scope: input.decision === "allow-always" ? "always" : "thread",
+            threadId: approval.threadId,
+          });
+        }
+      }
       yield* sendToHost(input.clientId, {
         type: "originDecision",
         approvalId: input.approvalId,
@@ -955,22 +979,48 @@ const make = Effect.gen(function* ExternalBrowserGatewayMake() {
               return;
             }
             case "frame": {
-              yield* emitToWatchers(host.clientId, message.threadId, message.tabId, {
-                type: "frame",
-                event: {
-                  clientId: host.clientId,
-                  threadId: message.threadId,
-                  tabId: message.tabId,
-                  mimeType: "image/jpeg",
-                  dataBase64: message.dataBase64,
-                  width: message.width,
-                  height: message.height,
-                  viewportWidth: message.viewportWidth,
-                  viewportHeight: message.viewportHeight,
-                  capturedAt: DateTime.formatIso(yield* DateTime.now),
-                  ...(message.stale === undefined ? {} : { stale: message.stale }),
-                },
-              });
+              const streamId = `external-browser:${host.clientId}:${message.tabId}`;
+              let publishedToMediaHub = false;
+              if (Option.isSome(mediaHub)) {
+                const subCount = yield* mediaHub.value.subscriberCount(streamId);
+                if (subCount > 0) {
+                  publishedToMediaHub = true;
+                  const bytes = Buffer.from(message.dataBase64, "base64");
+                  yield* mediaHub.value.publishImageFrame(
+                    streamId,
+                    {
+                      version: 1,
+                      surface: "browser",
+                      streamId,
+                      codec: "jpeg",
+                      width: Math.max(1, Math.round(message.width)),
+                      height: Math.max(1, Math.round(message.height)),
+                      logicalWidth: Math.max(1, Math.round(message.viewportWidth)),
+                      logicalHeight: Math.max(1, Math.round(message.viewportHeight)),
+                      mimeType: "image/jpeg",
+                    },
+                    bytes,
+                  );
+                }
+              }
+              if (!publishedToMediaHub) {
+                yield* emitToWatchers(host.clientId, message.threadId, message.tabId, {
+                  type: "frame",
+                  event: {
+                    clientId: host.clientId,
+                    threadId: message.threadId,
+                    tabId: message.tabId,
+                    mimeType: "image/jpeg",
+                    dataBase64: message.dataBase64,
+                    width: message.width,
+                    height: message.height,
+                    viewportWidth: message.viewportWidth,
+                    viewportHeight: message.viewportHeight,
+                    capturedAt: DateTime.formatIso(yield* DateTime.now),
+                    ...(message.stale === undefined ? {} : { stale: message.stale }),
+                  },
+                });
+              }
               return;
             }
             case "annotation": {
