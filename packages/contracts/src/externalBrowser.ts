@@ -120,21 +120,6 @@ export const ExternalBrowserPointerEvent = Schema.Struct({
 });
 export type ExternalBrowserPointerEvent = typeof ExternalBrowserPointerEvent.Type;
 
-export const ExternalBrowserFrameEvent = Schema.Struct({
-  clientId: PreviewAutomationClientId,
-  threadId: ThreadId,
-  tabId: PreviewTabId,
-  mimeType: Schema.Literal("image/jpeg"),
-  dataBase64: Schema.String,
-  width: NonNegativeInt,
-  height: NonNegativeInt,
-  viewportWidth: Schema.Number,
-  viewportHeight: Schema.Number,
-  capturedAt: Schema.String,
-  stale: Schema.optional(Schema.Boolean),
-});
-export type ExternalBrowserFrameEvent = typeof ExternalBrowserFrameEvent.Type;
-
 export const ExternalBrowserAnnotationEvent = Schema.Struct({
   clientId: PreviewAutomationClientId,
   hostLabel: TrimmedNonEmptyString,
@@ -164,10 +149,6 @@ export const ExternalBrowserEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("pointer"),
     event: ExternalBrowserPointerEvent,
-  }),
-  Schema.Struct({
-    type: Schema.Literal("frame"),
-    event: ExternalBrowserFrameEvent,
   }),
   Schema.Struct({
     type: Schema.Literal("annotation"),

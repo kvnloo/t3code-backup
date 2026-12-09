@@ -28,6 +28,7 @@ const MAX_IMAGE_QUEUE = 2;
 const MAX_VIDEO_QUEUE = 8;
 const MAX_INPUT_MESSAGE_BYTES = 16 * 1024;
 const REVOKED_CLOSE_GRACE = "250 millis";
+const STREAM_KEEPALIVE_INTERVAL = "15 seconds";
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
 const decodeInputEvent = Schema.decodeUnknownSync(Schema.fromJsonString(ComputerInputEvent));
@@ -165,7 +166,10 @@ export const make = Effect.fn("SurfaceMediaHub.make")(function* () {
                 sub.awaitingKeyframe = true;
                 return;
               }
-              yield* Queue.take(sub.queue).pipe(Effect.ignore);
+              if (mode === "image") {
+                // Non-blocking poll avoids producer deadlock if subscriber drained concurrently.
+                yield* Queue.poll(sub.queue);
+              }
             }
             if (mode === "keyframe" && sub.awaitingKeyframe) {
               sub.awaitingKeyframe = false;
@@ -357,7 +361,7 @@ export const make = Effect.fn("SurfaceMediaHub.make")(function* () {
     subscribe: (streamId) =>
       Stream.unwrap(
         Effect.gen(function* () {
-          const queue = yield* Queue.bounded<Uint8Array>(MAX_VIDEO_QUEUE + 4);
+          const queue = yield* Queue.sliding<Uint8Array>(MAX_VIDEO_QUEUE + 4);
           const slot = getOrCreateSlot(streamId);
           const isH264 = slot.lastDescription !== null;
           const subscriber: SubscriberState = { queue, awaitingKeyframe: isH264 };
@@ -371,7 +375,27 @@ export const make = Effect.fn("SurfaceMediaHub.make")(function* () {
           slot.subscribers.add(subscriber);
           notifySubscribers(slot);
 
-          return Stream.fromQueue(queue).pipe(
+          // Periodically resend status so relays and tunnels do not close idle static streams.
+          const keepalive = Stream.fromEffect(
+            Effect.sleep(STREAM_KEEPALIVE_INTERVAL).pipe(
+              Effect.andThen(
+                Effect.sync(
+                  () =>
+                    slot.lastStatus ??
+                    encodeSurfaceMediaRecord(
+                      SURFACE_MEDIA_RECORD_TYPE.status,
+                      slot.generation,
+                      nowUs(),
+                      TEXT_ENCODER.encode(encodeMediaStatus({ state: "idle" })),
+                    ),
+                ),
+              ),
+            ),
+          ).pipe(Stream.forever);
+
+          return Stream.merge(Stream.fromQueue(queue), keepalive, {
+            haltStrategy: "left",
+          }).pipe(
             Stream.ensuring(
               Effect.sync(() => {
                 slot.subscribers.delete(subscriber);
@@ -464,21 +488,22 @@ export const surfaceMediaRoutesLayer = HttpRouter.use((router) =>
           }),
         ).pipe(Effect.ignore);
 
-        const revocationWatch = sessions.awaitInvalidation(session.sessionId).pipe(
-          Effect.ignore,
-          Effect.andThen(
-            socket.writer.pipe(
-              Effect.flatMap((writer) =>
-                writer.write(new Socket.CloseEvent(4401, "session revoked")),
-              ),
-              Effect.ignore,
-            ),
-          ),
-          Effect.andThen(Effect.sleep(REVOKED_CLOSE_GRACE)),
-          Effect.andThen(Effect.sync(() => transport.destroy())),
+        const outcome = yield* Effect.raceFirst(
+          receiveLoop.pipe(Effect.as("closed" as const)),
+          sessions
+            .awaitInvalidation(session.sessionId)
+            .pipe(Effect.ignore, Effect.as("revoked" as const)),
         );
-
-        yield* Effect.raceFirst(receiveLoop, revocationWatch);
+        if (outcome === "revoked") {
+          yield* socket.writer.pipe(
+            Effect.flatMap((writer) =>
+              writer.write(new Socket.CloseEvent(4401, "session revoked")),
+            ),
+            Effect.ignore,
+          );
+          yield* Effect.sleep(REVOKED_CLOSE_GRACE);
+          transport.destroy();
+        }
         return HttpServerResponse.empty();
       }),
     );

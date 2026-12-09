@@ -72,6 +72,9 @@ function drawSurfaceFrameToCanvas(
   }
 }
 
+const MAX_AUTH_REFRESH_RETRIES = 3;
+const AUTH_REFRESH_BASE_MS = 2_000;
+
 export function ComputerPanel({
   environmentId,
   visible,
@@ -96,6 +99,10 @@ export function ComputerPanel({
     null,
   );
   const wheelRafRef = useRef<number | null>(null);
+  const authRetryRef = useRef<{ count: number; timer: ReturnType<typeof setTimeout> | null }>({
+    count: 0,
+    timer: null,
+  });
   const [docVisible, setDocVisible] = useState(
     () => typeof document === "undefined" || !document.hidden,
   );
@@ -137,23 +144,33 @@ export function ComputerPanel({
     if (!visible || !docVisible || !enabled || !mediaAccess) {
       return;
     }
+    const scheduleAuthRefresh = () => {
+      const state = authRetryRef.current;
+      if (state.count >= MAX_AUTH_REFRESH_RETRIES || state.timer !== null) return;
+      const delay = AUTH_REFRESH_BASE_MS * 2 ** state.count;
+      state.count += 1;
+      state.timer = setTimeout(() => {
+        state.timer = null;
+        refreshSurfaceMediaAccess(environmentId);
+      }, delay);
+    };
     const streamUrl = buildSurfaceMediaStreamUrl(mediaAccess, COMPUTER_STREAM_ID);
     const disconnect = connectSurfaceMediaStream(
       streamUrl,
       {
         onConfig: (config) => {
+          authRetryRef.current.count = 0;
           setMediaConfigEntry({ envId: environmentId, value: config });
         },
         onFrame: (frame) => {
+          authRetryRef.current.count = 0;
           drawSurfaceFrameToCanvas(canvasRef.current, ctxRef, frame);
           setFrameEnvId(environmentId);
         },
         onStatus: (status) => {
           setMediaStatusEntry({ envId: environmentId, value: status });
         },
-        onUnauthorized: () => {
-          refreshSurfaceMediaAccess(environmentId);
-        },
+        onUnauthorized: scheduleAuthRefresh,
         onError: (err) => {
           setMediaStatusEntry({
             envId: environmentId,
@@ -164,6 +181,10 @@ export function ComputerPanel({
       { credentials: mediaAccess.credentials ? "include" : "omit" },
     );
     return () => {
+      if (authRetryRef.current.timer !== null) {
+        clearTimeout(authRetryRef.current.timer);
+        authRetryRef.current.timer = null;
+      }
       disconnect();
     };
   }, [docVisible, enabled, environmentId, mediaAccess, visible]);
@@ -184,7 +205,18 @@ export function ComputerPanel({
       return;
     }
     const wsUrl = buildSurfaceMediaInputUrl(mediaAccess, COMPUTER_STREAM_ID);
-    const channel = openSurfaceMediaInputChannel(wsUrl);
+    const channel = openSurfaceMediaInputChannel(wsUrl, {
+      onUnauthorized: () => {
+        const state = authRetryRef.current;
+        if (state.count >= MAX_AUTH_REFRESH_RETRIES || state.timer !== null) return;
+        const delay = AUTH_REFRESH_BASE_MS * 2 ** state.count;
+        state.count += 1;
+        state.timer = setTimeout(() => {
+          state.timer = null;
+          refreshSurfaceMediaAccess(environmentId);
+        }, delay);
+      },
+    });
     inputChannelRef.current = channel;
     return () => {
       if (wheelRafRef.current !== null) {
@@ -197,7 +229,7 @@ export function ComputerPanel({
         inputChannelRef.current = null;
       }
     };
-  }, [canOperate, control?.controller, docVisible, enabled, mediaAccess, visible]);
+  }, [canOperate, control?.controller, docVisible, enabled, environmentId, mediaAccess, visible]);
 
   const mapCanvasCoords = (event: MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;

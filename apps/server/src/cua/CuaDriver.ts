@@ -221,7 +221,7 @@ export const make = Effect.fn("CuaDriver.make")(function* (
   };
   let current: Attempt | undefined;
   let closed = false;
-  let reinstalling = false;
+  let reinstallingCount = 0;
   let lastFailure: string | undefined;
   let autoInstallFiber: Fiber.Fiber<void, never> | null = null;
 
@@ -361,7 +361,7 @@ export const make = Effect.fn("CuaDriver.make")(function* (
     const attempt = yield* mutex
       .withPermits(1)(
         Effect.gen(function* () {
-          if (closed || reinstalling || !(yield* enabled)) return undefined;
+          if (closed || reinstallingCount > 0 || !(yield* enabled)) return undefined;
           if (current) return current;
           const next: Attempt = {
             ready: yield* Deferred.make<Option.Option<CuaDriverMcpConfiguration>>(),
@@ -394,26 +394,39 @@ export const make = Effect.fn("CuaDriver.make")(function* (
     status: readStatus,
     ensureInstalled: Effect.fn("CuaDriver.ensureInstalled")(function* (options) {
       if (options?.reinstall === true) {
-        yield* mutex.withPermits(1)(
-          Effect.gen(function* () {
-            reinstalling = true;
-            const previous = current;
-            current = undefined;
-            lastFailure = undefined;
-            if (previous) {
-              yield* Deferred.succeed(previous.ready, Option.none());
-              yield* stop(previous);
-            }
-            notifyStatus();
+        yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            reinstallingCount += 1;
           }),
+          () =>
+            mutex
+              .withPermits(1)(
+                Effect.gen(function* () {
+                  const previous = current;
+                  current = undefined;
+                  lastFailure = undefined;
+                  if (previous) {
+                    yield* Deferred.succeed(previous.ready, Option.none());
+                    yield* stop(previous);
+                  }
+                  notifyStatus();
+                }),
+              )
+              .pipe(
+                Effect.andThen(
+                  installControls !== undefined
+                    ? installControls.ensureInstalled(options)
+                    : Effect.void,
+                ),
+              ),
+          () =>
+            Effect.sync(() => {
+              reinstallingCount = Math.max(0, reinstallingCount - 1);
+            }),
         );
+      } else if (installControls !== undefined) {
+        yield* installControls.ensureInstalled(options);
       }
-      yield* Effect.ensuring(
-        installControls !== undefined ? installControls.ensureInstalled(options) : Effect.void,
-        Effect.sync(() => {
-          reinstalling = false;
-        }),
-      );
       if (yield* enabled) {
         yield* acquire.pipe(Effect.ignore);
       }

@@ -50,6 +50,9 @@ function drawExternalBrowserFrame(
   }
 }
 
+const MAX_AUTH_REFRESH_RETRIES = 3;
+const AUTH_REFRESH_BASE_MS = 2_000;
+
 function ExternalBrowserLiveViewport({
   environmentId,
   clientId,
@@ -62,17 +65,21 @@ function ExternalBrowserLiveViewport({
   readonly tab: ExternalBrowserTabSummary;
 }) {
   const gt = useGT();
-  const { framesByTabId, pointersByTabId } = useExternalBrowserMedia(environmentId);
+  const { pointersByTabId } = useExternalBrowserMedia(environmentId);
   const mediaAccess = useSurfaceMediaAccess(environmentId, { retry: true });
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const authRetryRef = useRef<{ count: number; timer: ReturnType<typeof setTimeout> | null }>({
+    count: 0,
+    timer: null,
+  });
   const [binaryFrameStreamId, setBinaryFrameStreamId] = useState<string | null>(null);
   const [renderedSize, setRenderedSize] = useState<{ width: number; height: number } | null>(null);
 
   const streamId = `external-browser:${clientId}:${tab.tabId}`;
   const hasBinaryFrame = binaryFrameStreamId === streamId;
 
-  // Stream live external browser frames over the dedicated binary `/api/surface-media/stream`
+  // Stream live external browser frames exclusively over the dedicated binary `/api/surface-media/stream`
   // endpoint so continuous screenshots stay off the main `/ws` RPC socket.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronizes the binary surface-media fetch stream with the active external browser tab.
   useEffect(() => {
@@ -82,6 +89,7 @@ function ExternalBrowserLiveViewport({
       streamUrl,
       {
         onFrame: (frame) => {
+          authRetryRef.current.count = 0;
           const size = drawExternalBrowserFrame(canvasRef.current, ctxRef, frame);
           if (size !== null) {
             setRenderedSize(size);
@@ -89,17 +97,27 @@ function ExternalBrowserLiveViewport({
           setBinaryFrameStreamId(streamId);
         },
         onUnauthorized: () => {
-          refreshSurfaceMediaAccess(environmentId);
+          const state = authRetryRef.current;
+          if (state.count >= MAX_AUTH_REFRESH_RETRIES || state.timer !== null) return;
+          const delay = AUTH_REFRESH_BASE_MS * 2 ** state.count;
+          state.count += 1;
+          state.timer = setTimeout(() => {
+            state.timer = null;
+            refreshSurfaceMediaAccess(environmentId);
+          }, delay);
         },
       },
       { credentials: mediaAccess.credentials ? "include" : "omit" },
     );
     return () => {
+      if (authRetryRef.current.timer !== null) {
+        clearTimeout(authRetryRef.current.timer);
+        authRetryRef.current.timer = null;
+      }
       disconnect();
     };
   }, [environmentId, mediaAccess, streamId]);
 
-  const activeFrame = framesByTabId[tab.tabId];
   const activePointer = pointersByTabId[tab.tabId];
   const cursorLeft =
     activePointer && renderedSize && activePointer.viewportWidth > 0
@@ -119,21 +137,7 @@ function ExternalBrowserLiveViewport({
             hasBinaryFrame ? "block max-h-80 w-full object-contain" : "hidden max-h-80 w-full"
           }
         />
-        {!hasBinaryFrame && activeFrame ? (
-          <img
-            src={`data:image/jpeg;base64,${activeFrame.dataBase64}`}
-            alt={tab.title ?? gt`External browser live view`}
-            className="block max-h-80 w-full object-contain"
-            onLoad={(event) => {
-              const target = event.currentTarget;
-              setRenderedSize({ width: target.clientWidth, height: target.clientHeight });
-            }}
-          />
-        ) : null}
-        {(hasBinaryFrame || activeFrame) &&
-        activePointer &&
-        cursorLeft !== null &&
-        cursorTop !== null ? (
+        {hasBinaryFrame && activePointer && cursorLeft !== null && cursorTop !== null ? (
           <AgentCursorMark
             phase={activePointer.phase}
             sequence={activePointer.sequence}
@@ -143,7 +147,7 @@ function ExternalBrowserLiveViewport({
           />
         ) : null}
       </div>
-      {!hasBinaryFrame && !activeFrame ? (
+      {!hasBinaryFrame ? (
         <div className="px-4 py-8 text-center text-xs text-muted-foreground">
           {gt`Waiting for live frame from ${{ hostLabel }}… (Keep the agent window unminimized to stream.)`}
         </div>

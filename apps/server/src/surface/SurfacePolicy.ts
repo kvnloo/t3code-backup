@@ -55,7 +55,7 @@ const TIER_RANK: Readonly<Record<SurfaceAccessTier, number>> = {
 const HARD_DENY_APP_PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly label: string }> =
   [
     {
-      pattern: /(?:com\.t3tools\.t3code|\bt3[\s-]?code\b)/i,
+      pattern: /(?:com\.t3tools\.t3code|\bt3[\s-]?code\b|\bapp\.t3\.codes\b)/i,
       label: "T3 Code cannot drive its own window (prevents self-approval loops).",
     },
     {
@@ -83,25 +83,70 @@ const HARD_DENY_BROWSER_PREFIXES = [
   "safari-web-extension://",
 ];
 
+const isLoopbackHost = (hostname: string): boolean => {
+  const lower = hostname
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/g, "");
+  return (
+    lower === "localhost" ||
+    lower.endsWith(".localhost") ||
+    /^127(?:\.\d{1,3}){3}$/.test(lower) ||
+    /^::ffff:(?:127(?:\.\d{1,3}){3}|7f[0-9a-f]{2}:[0-9a-f]{1,4})$/.test(lower) ||
+    lower === "::1" ||
+    lower === "0.0.0.0" ||
+    lower === "::ffff:0:0"
+  );
+};
+
+const parseBrowserUrl = (raw: string): URL | null => {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return null;
+  const candidate = /^[a-z][a-z0-9+.-]*:/i.test(trimmed)
+    ? trimmed
+    : `${isLoopbackHost(trimmed.split(/[/?#]/, 1)[0]?.split(":", 1)[0] ?? "") ? "http" : "https"}://${trimmed}`;
+  try {
+    return new URL(candidate);
+  } catch {
+    return null;
+  }
+};
+
 const normalizeSurfaceTarget = (surface: SurfaceKind, raw: string): string => {
   const trimmed = raw.trim();
   if (surface === "browser") {
-    try {
-      const parsed = new URL(trimmed);
+    const parsed = parseBrowserUrl(trimmed);
+    if (parsed !== null) {
       if (parsed.protocol === "http:" || parsed.protocol === "https:") {
         return parsed.origin.toLowerCase();
       }
-      return trimmed.toLowerCase();
-    } catch {
-      return trimmed.toLowerCase();
+      return parsed.href.toLowerCase();
     }
   }
   return trimmed.toLowerCase();
 };
 
 const isProtectedBrowserHost = (hostname: string): boolean => {
-  const lower = hostname.toLowerCase();
+  const lower = hostname.toLowerCase().replace(/\.+$/g, "");
   return lower === "app.t3.codes" || lower.endsWith(".app.t3.codes");
+};
+
+const extractOwnPorts = (ownOrigins?: ReadonlySet<string>): ReadonlySet<string> => {
+  const ports = new Set<string>();
+  if (!ownOrigins) return ports;
+  for (const origin of ownOrigins) {
+    try {
+      const parsed = new URL(origin);
+      const effectivePort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+      if (isLoopbackHost(parsed.hostname)) {
+        ports.add(effectivePort);
+      }
+    } catch {
+      // Ignore non-URL entries.
+    }
+  }
+  return ports;
 };
 
 export interface HardDenyInput {
@@ -121,16 +166,19 @@ export const checkHardDeny = (input: HardDenyInput): string | null => {
         return `Browser internal pages (${prefix}) are always protected.`;
       }
     }
-    try {
-      const parsed = new URL(normalized);
+    const parsed = parseBrowserUrl(rawTarget);
+    if (parsed !== null) {
       if (isProtectedBrowserHost(parsed.hostname)) {
         return "T3 Code web origins are always protected to prevent self-approval loops.";
       }
       if (ownOrigins?.has(parsed.origin.toLowerCase())) {
         return "This T3 Code server origin is always protected to prevent self-approval loops.";
       }
-    } catch {
-      // Non-URL origin string; keep checking below.
+      const ownPorts = extractOwnPorts(ownOrigins);
+      const effectivePort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+      if (isLoopbackHost(parsed.hostname) && ownPorts.has(effectivePort)) {
+        return "This T3 Code server origin is always protected to prevent self-approval loops.";
+      }
     }
     return null;
   }

@@ -23,6 +23,7 @@ import * as Socket from "effect/socket/Socket";
 import * as ServerConfig from "../config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as PreviewAutomationBroker from "../mcp/PreviewAutomationBroker.ts";
+import * as SurfaceMediaHub from "../surface/SurfaceMediaHub.ts";
 import * as ExternalBrowserGateway from "./ExternalBrowserGateway.ts";
 
 const threadId = ThreadId.make("thread-1");
@@ -33,6 +34,7 @@ const layerDependencies = Layer.mergeAll(
   Layer.mock(ServerEnvironment.ServerEnvironment)({
     getEnvironmentId: Effect.succeed(EnvironmentId.make("environment-1")),
   }),
+  SurfaceMediaHub.layer,
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 /** Starts a gateway in its own scope, so closing that scope stands in for a server restart. */
@@ -109,63 +111,92 @@ const connectExtension = Effect.fn(function* (
       viewportWidth: 1,
       viewportHeight: 1,
     });
-  return { send, next, sendFrame };
+  const sendPointer = (pointerTabId: PreviewTabId) =>
+    send({
+      type: "pointer",
+      threadId,
+      tabId: pointerTabId,
+      phase: "click",
+      x: 10,
+      y: 20,
+      viewportWidth: 100,
+      viewportHeight: 100,
+    });
+  return { send, next, sendFrame, sendPointer };
 });
 
-const frameTabs = (events: Iterable<ExternalBrowserEvent>) =>
-  Array.from(events).flatMap((event) => (event.type === "frame" ? [event.event.tabId] : []));
+const pointerTabs = (events: Iterable<ExternalBrowserEvent>) =>
+  Array.from(events).flatMap((event) => (event.type === "pointer" ? [event.event.tabId] : []));
 
 describe("ExternalBrowserGateway", () => {
-  it.effect("captures while any socket holds a lease and sends frames only to watchers", () =>
-    Effect.gen(function* () {
-      const gateway = yield* startGateway(yield* Effect.scope);
-      const extension = yield* connectExtension(gateway);
-      const screencast = { clientId: "chrome-laptop", threadId, tabId };
+  it.effect(
+    "captures while any socket holds a lease, sends pointers to watchers, and streams binary frames over SurfaceMediaHub",
+    () =>
+      Effect.gen(function* () {
+        const mediaHub = yield* SurfaceMediaHub.SurfaceMediaHub;
+        const gateway = yield* startGateway(yield* Effect.scope);
+        const extension = yield* connectExtension(gateway);
+        const screencast = { clientId: "chrome-laptop", threadId, tabId };
 
-      yield* gateway.setScreencast({ ...screencast, enabled: true }, "viewer-a");
-      expect(yield* extension.next).toEqual({
-        type: "screencast",
-        threadId,
-        tabId,
-        enabled: true,
-        leaseMs: 30_000,
-      });
-      yield* gateway.setScreencast({ ...screencast, enabled: true }, "viewer-b");
-
-      // Wait until each stream emits its initial snapshot before sending frames (no sleeps/yields).
-      const watch = (viewerId: string) =>
-        Effect.gen(function* () {
-          const ready = yield* Deferred.make<void>();
-          let sawInitial = false;
-          const fiber = yield* gateway.events(viewerId).pipe(
-            Stream.tap(() =>
-              sawInitial ? Effect.void : ((sawInitial = true), Deferred.succeed(ready, undefined)),
-            ),
-            Stream.drop(1),
-            Stream.takeUntil((event) => event.type === "snapshot"),
-            Stream.runCollect,
-            Effect.forkScoped,
-          );
-          yield* Deferred.await(ready);
-          return fiber;
+        yield* gateway.setScreencast({ ...screencast, enabled: true }, "viewer-a");
+        expect(yield* extension.next).toEqual({
+          type: "screencast",
+          threadId,
+          tabId,
+          enabled: true,
+          leaseMs: 30_000,
         });
-      const [watcher, bystander] = [yield* watch("viewer-a"), yield* watch("viewer-c")];
-      yield* extension.sendFrame(PreviewTabId.make("ext:unwatched"));
-      yield* extension.sendFrame(tabId);
-      yield* extension.send({ type: "state", paused: false, tabs: [], pendingApprovals: [] });
-      expect(frameTabs(yield* Fiber.join(watcher))).toEqual([tabId]);
-      expect(frameTabs(yield* Fiber.join(bystander))).toEqual([]);
+        yield* gateway.setScreencast({ ...screencast, enabled: true }, "viewer-b");
 
-      // The host stops only when the last lease goes.
-      yield* gateway.releaseViewer("viewer-a");
-      yield* gateway.releaseViewer("viewer-b");
-      expect(yield* extension.next).toEqual({
-        type: "screencast",
-        threadId,
-        tabId,
-        enabled: false,
-      });
-    }).pipe(Effect.provide(layerDependencies)),
+        const mediaStreamId = `external-browser:chrome-laptop:${tabId}`;
+        const mediaReady = yield* Deferred.make<void>();
+        const unsubReady = yield* mediaHub.onSubscribers(mediaStreamId, (count) => {
+          if (count > 0) Deferred.doneUnsafe(mediaReady, Exit.void);
+        });
+        const mediaFiber = yield* mediaHub
+          .subscribe(mediaStreamId)
+          .pipe(Stream.take(2), Stream.runCollect, Effect.forkScoped);
+        yield* Deferred.await(mediaReady);
+        unsubReady();
+
+        // Wait until each stream emits its initial snapshot before sending events (no sleeps/yields).
+        const watch = (viewerId: string) =>
+          Effect.gen(function* () {
+            const ready = yield* Deferred.make<void>();
+            let sawInitial = false;
+            const fiber = yield* gateway.events(viewerId).pipe(
+              Stream.tap(() =>
+                sawInitial
+                  ? Effect.void
+                  : ((sawInitial = true), Deferred.succeed(ready, undefined)),
+              ),
+              Stream.drop(1),
+              Stream.takeUntil((event) => event.type === "snapshot"),
+              Stream.runCollect,
+              Effect.forkScoped,
+            );
+            yield* Deferred.await(ready);
+            return fiber;
+          });
+        const [watcher, bystander] = [yield* watch("viewer-a"), yield* watch("viewer-c")];
+        yield* extension.sendPointer(PreviewTabId.make("ext:unwatched"));
+        yield* extension.sendPointer(tabId);
+        yield* extension.sendFrame(tabId);
+        yield* extension.send({ type: "state", paused: false, tabs: [], pendingApprovals: [] });
+        expect(pointerTabs(yield* Fiber.join(watcher))).toEqual([tabId]);
+        expect(pointerTabs(yield* Fiber.join(bystander))).toEqual([]);
+        expect((yield* Fiber.join(mediaFiber)).length).toBe(2);
+
+        // The host stops only when the last lease goes.
+        yield* gateway.releaseViewer("viewer-a");
+        yield* gateway.releaseViewer("viewer-b");
+        expect(yield* extension.next).toEqual({
+          type: "screencast",
+          threadId,
+          tabId,
+          enabled: false,
+        });
+      }).pipe(Effect.provide(layerDependencies)),
   );
 
   it.effect("thread bindings survive a restart until the thread is cleared", () =>

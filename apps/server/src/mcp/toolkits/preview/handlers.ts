@@ -81,7 +81,11 @@ const isLoopbackNavigationInput = (input: unknown): boolean => {
   return false;
 };
 
-const DENIED_EXTERNAL_ACCESS = { allowExternalHost: false, autoAllowOrigins: false } as const;
+const DENIED_EXTERNAL_ACCESS = {
+  allowExternalHost: false,
+  autoAllowOrigins: false,
+  planMode: false,
+} as const;
 
 /** Whether the caller's active run is positively verified as a person-started run (fails closed). */
 const isInteractiveRun = Effect.fn("PreviewToolkit.isInteractiveRun")(function* (
@@ -126,6 +130,7 @@ export const resolveExternalBrowserAccess = Effect.fn(
     return {
       allowExternalHost: true,
       autoAllowOrigins: shell.runtimeMode === "full-access" && fullAccessPermitted,
+      planMode: shell.interactionMode === "plan",
     } as const;
   }).pipe(Effect.orElseSucceed(() => DENIED_EXTERNAL_ACCESS));
   return access;
@@ -216,7 +221,7 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
   const targetingExternal =
     !forceBuiltin && (explicitExternalTarget || (tabId === undefined && boundClientId !== null));
   // Built-in preview calls skip the thread lookups and can never reach an external host.
-  const { allowExternalHost, autoAllowOrigins } = targetingExternal
+  const { allowExternalHost, autoAllowOrigins, planMode } = targetingExternal
     ? yield* resolveExternalBrowserAccess(scope)
     : DENIED_EXTERNAL_ACCESS;
   const routeToBuiltinBecauseFenced =
@@ -230,6 +235,14 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
   }
   const effectiveForceBuiltin = forceBuiltin || routeToBuiltinBecauseFenced;
   const effectiveTargetingExternal = targetingExternal && !effectiveForceBuiltin;
+  const isReadOnlyExternalOperation = operation === "status" || operation === "snapshot";
+  if (effectiveTargetingExternal && planMode && !isReadOnlyExternalOperation) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message:
+        "External browser mutations are blocked in plan mode. Switch to default mode to interact with signed-in tabs.",
+    });
+  }
   if (operation === "handoff" && !effectiveTargetingExternal) {
     return yield* new OrchestratorMcpFailure({
       code: "invalid_request",

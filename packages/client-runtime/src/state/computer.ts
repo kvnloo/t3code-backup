@@ -37,6 +37,9 @@ export function createComputerEnvironmentAtoms<R, E>(
       } else if (event?.type === "grantsChanged" && snapshot !== null) {
         snapshot = { ...snapshot, grants: event.grants };
       } else if (event?.type === "journalEntry" && snapshot !== null) {
+        if (snapshot.recentJournal.some((existing) => existing.id === event.entry.id)) {
+          return snapshot;
+        }
         snapshot = {
           ...snapshot,
           recentJournal: [event.entry, ...snapshot.recentJournal].slice(0, 40),

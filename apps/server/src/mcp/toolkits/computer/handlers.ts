@@ -150,7 +150,12 @@ const statusHandler = McpToolAccess.operatesComputer(() =>
       return {
         enabled: state.enabled,
         host: state.host,
-        control: state.control,
+        control: {
+          controller: state.control.controller,
+          generation: state.control.generation,
+          pausedByHandoff: state.control.pausedByHandoff,
+          updatedAt: state.control.updatedAt,
+        },
         windows: [],
         apps: [],
         pairedExternalBrowsers: [],
@@ -164,8 +169,8 @@ const statusHandler = McpToolAccess.operatesComputer(() =>
             Effect.orElseSucceed(() => ({
               ok: true,
               detail: "",
-              apps: state.apps,
-              windows: state.windows,
+              apps: [],
+              windows: [],
             })),
           )
         : { apps: [], windows: [] };

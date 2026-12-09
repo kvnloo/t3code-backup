@@ -115,13 +115,38 @@ describe("SurfacePolicy", () => {
       checkHardDeny({ surface: "browser", target: "https://app.t3.codes/settings" }),
     ).not.toBeNull();
     expect(
+      checkHardDeny({ surface: "browser", target: "https://app.t3.codes./settings" }),
+    ).not.toBeNull();
+    expect(checkHardDeny({ surface: "browser", target: "app.t3.codes/settings" })).not.toBeNull();
+    expect(
       checkHardDeny({ surface: "browser", target: "https://beta.app.t3.codes/chat" }),
+    ).not.toBeNull();
+    expect(
+      checkHardDeny({
+        surface: "computer",
+        target: "com.google.chrome",
+        windowTitle: "app.t3.codes",
+      }),
     ).not.toBeNull();
     expect(checkHardDeny({ surface: "browser", target: "chrome://settings" })).not.toBeNull();
     expect(
       checkHardDeny({
         surface: "browser",
         target: "http://localhost:3773/chat",
+        ownOrigins: new Set(["http://localhost:3773"]),
+      }),
+    ).not.toBeNull();
+    expect(
+      checkHardDeny({
+        surface: "browser",
+        target: "http://[::1]:3773/chat",
+        ownOrigins: new Set(["http://localhost:3773"]),
+      }),
+    ).not.toBeNull();
+    expect(
+      checkHardDeny({
+        surface: "browser",
+        target: "http://127.0.0.2:3773/chat",
         ownOrigins: new Set(["http://localhost:3773"]),
       }),
     ).not.toBeNull();

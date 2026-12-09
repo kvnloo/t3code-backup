@@ -3,7 +3,6 @@ import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
   type ExternalBrowserAnnotationEvent,
-  type ExternalBrowserFrameEvent,
   type ExternalBrowserHandoverEvent,
   type ExternalBrowserPointerEvent,
   type ExternalBrowserStateSnapshot,
@@ -33,12 +32,10 @@ const EMPTY_SNAPSHOT: ExternalBrowserStateSnapshot = {
 
 interface ExternalBrowserMediaState {
   readonly pointersByTabId: Readonly<Record<string, ExternalBrowserPointerEvent>>;
-  readonly framesByTabId: Readonly<Record<string, ExternalBrowserFrameEvent>>;
 }
 
 const EMPTY_MEDIA: ExternalBrowserMediaState = {
   pointersByTabId: {},
-  framesByTabId: {},
 };
 
 const idleSnapshotAtom = Atom.make<ExternalBrowserStateSnapshot>(EMPTY_SNAPSHOT);
@@ -164,20 +161,13 @@ const externalBrowserMediaAtom = Atom.family((environmentId: EnvironmentId) => {
         const liveTabIds = new Set(
           event.snapshot.hosts.flatMap((host) => host.tabs.map((tab) => tab.tabId)),
         );
-        const nextFrames = Object.fromEntries(
-          Object.entries(state.framesByTabId).filter(([tabId]) => liveTabIds.has(tabId)),
-        );
         const nextPointers = Object.fromEntries(
           Object.entries(state.pointersByTabId).filter(([tabId]) => liveTabIds.has(tabId)),
         );
-        if (
-          Object.keys(nextFrames).length === Object.keys(state.framesByTabId).length &&
-          Object.keys(nextPointers).length === Object.keys(state.pointersByTabId).length
-        ) {
+        if (Object.keys(nextPointers).length === Object.keys(state.pointersByTabId).length) {
           return state;
         }
         state = {
-          framesByTabId: nextFrames,
           pointersByTabId: nextPointers,
         };
         break;
@@ -186,12 +176,6 @@ const externalBrowserMediaAtom = Atom.family((environmentId: EnvironmentId) => {
         state = {
           ...state,
           pointersByTabId: { ...state.pointersByTabId, [event.event.tabId]: event.event },
-        };
-        break;
-      case "frame":
-        state = {
-          ...state,
-          framesByTabId: { ...state.framesByTabId, [event.event.tabId]: event.event },
         };
         break;
       default:

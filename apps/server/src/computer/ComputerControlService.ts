@@ -463,7 +463,9 @@ const connectCuaDriverClient = (
       }),
   });
 
-const extractToolResultError = (result: CuaSdk.ToolResult): string | null => {
+const extractToolResultError = (
+  result: Pick<CuaSdk.ToolResult, "isError" | "text">,
+): string | null => {
   if (!result.isError) return null;
   const text = result.text?.trim();
   return text && text.length > 0 ? text : "Cua Driver action failed.";
@@ -584,6 +586,10 @@ const make = Effect.fn("ComputerControlService.make")(function* (
   let lastFrameHash: string | null = null;
   let unchangedFrameStreak = 0;
   let lastPointerMoveAtMs = 0;
+  let activeLeaseOwner: string | undefined;
+  let lastPublishedHostJson: string | null = null;
+  let nextAcquireRetryAtMs = 0;
+  let acquireFailureStreak = 0;
 
   const closePooledDriverUnsafe = Effect.gen(function* () {
     const existing = pooledDriver;
@@ -736,10 +742,23 @@ const make = Effect.fn("ComputerControlService.make")(function* (
   );
 
   const publishHost = Effect.all([driver.enabled, driver.status]).pipe(
-    Effect.tap(([, host]) => (!host.running ? invalidatePooledDriver : Effect.void)),
-    Effect.flatMap(([enabled, host]) =>
-      PubSub.publish(eventsPubSub, { type: "hostChanged", enabled, host }),
+    Effect.tap(([enabled, host]) =>
+      Effect.gen(function* () {
+        if (!host.running) {
+          yield* invalidatePooledDriver;
+        }
+        if (host.running || !enabled) {
+          acquireFailureStreak = 0;
+          nextAcquireRetryAtMs = 0;
+        }
+      }),
     ),
+    Effect.flatMap(([enabled, host]) => {
+      const encoded = JSON.stringify({ enabled, host });
+      if (encoded === lastPublishedHostJson) return Effect.void;
+      lastPublishedHostJson = encoded;
+      return PubSub.publish(eventsPubSub, { type: "hostChanged", enabled, host });
+    }),
     Effect.ignore,
   );
 
@@ -776,6 +795,26 @@ const make = Effect.fn("ComputerControlService.make")(function* (
   });
   yield* Effect.addFinalizer(() => Effect.sync(unsubscribeGrants));
 
+  const leaseOwnerOf = (caller: ComputerCallerContext): string =>
+    caller.threadId ??
+    (caller.provenance.kind === "peer"
+      ? `peer:${caller.provenance.linkOrigin}`
+      : caller.provenance.kind);
+
+  const assertRemoteAllowed = Effect.fn("ComputerControlService.assertRemoteAllowed")(function* (
+    caller: ComputerCallerContext,
+  ) {
+    if (caller.provenance.kind !== "peer") return;
+    const serverSettings = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    if (serverSettings?.allowRemoteComputerControl !== true) {
+      return yield* new ComputerControlError({
+        code: "policy-denied",
+        detail:
+          "Remote Computer Use is disabled on this machine. Enable Allow linked environments in Settings → Control.",
+      });
+    }
+  });
+
   const updateControl = Effect.fn("ComputerControlService.updateControl")(function* (
     patch: {
       readonly controller?: ComputerControlState["controller"];
@@ -783,14 +822,23 @@ const make = Effect.fn("ComputerControlService.make")(function* (
       readonly pausedBy?: "agent" | "user" | undefined;
       readonly handoffReason?: string | undefined;
       readonly activeThreadId?: ThreadId | undefined;
+      readonly activeLeaseOwner?: string | undefined;
       readonly activeApp?: string | undefined;
       readonly activeWindowId?: string | undefined;
       readonly activeWindowTitle?: string | undefined;
     },
     bumpGeneration = false,
   ) {
+    // Compute timestamp BEFORE reading controlState so no yield separates read from write.
+    const updatedAt = yield* nowIso;
     if (bumpGeneration) {
       elementRefs = new Map();
+    }
+    const nextController = patch.controller ?? controlState.controller;
+    if ("activeLeaseOwner" in patch) {
+      activeLeaseOwner = patch.activeLeaseOwner;
+    } else if (nextController === "unclaimed" || nextController === "you") {
+      activeLeaseOwner = undefined;
     }
     const nextPausedBy = "pausedBy" in patch ? patch.pausedBy : controlState.pausedBy;
     const nextHandoffReason =
@@ -803,7 +851,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
     const nextWindowTitle =
       "activeWindowTitle" in patch ? patch.activeWindowTitle : controlState.activeWindowTitle;
     controlState = {
-      controller: patch.controller ?? controlState.controller,
+      controller: nextController,
       generation: bumpGeneration ? controlState.generation + 1 : controlState.generation,
       pausedByHandoff: patch.pausedByHandoff ?? controlState.pausedByHandoff,
       ...(nextPausedBy !== undefined ? { pausedBy: nextPausedBy } : {}),
@@ -812,7 +860,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
       ...(nextApp !== undefined ? { activeApp: nextApp } : {}),
       ...(nextWindowId !== undefined ? { activeWindowId: nextWindowId } : {}),
       ...(nextWindowTitle !== undefined ? { activeWindowTitle: nextWindowTitle } : {}),
-      updatedAt: yield* nowIso,
+      updatedAt,
     };
     yield* PubSub.publish(eventsPubSub, { type: "controlChanged", control: controlState });
     return controlState;
@@ -835,15 +883,15 @@ const make = Effect.fn("ComputerControlService.make")(function* (
         detail: "Computer control is paused. Wait until the user resumes control.",
       });
     }
+    const callerLease = leaseOwnerOf(caller);
     if (
       controlState.controller === "agent" &&
-      controlState.activeThreadId !== undefined &&
-      caller.threadId !== undefined &&
-      controlState.activeThreadId !== caller.threadId
+      activeLeaseOwner !== undefined &&
+      activeLeaseOwner !== callerLease
     ) {
       return new ComputerControlError({
         code: "control-interrupted",
-        detail: "Another thread currently holds the computer control lease.",
+        detail: "Another agent session currently holds the computer control lease.",
       });
     }
     if (expectedGeneration !== undefined && controlState.generation !== expectedGeneration) {
@@ -998,18 +1046,11 @@ const make = Effect.fn("ComputerControlService.make")(function* (
         if (trimmedApp.toLowerCase() === "desktop") {
           return { kind: "desktop" };
         }
-        let windows = yield* listWindowsCached(false);
-        let match =
+        const windows = yield* listWindowsCached(true);
+        const match =
           windows.find((win) => win.bundleId?.toLowerCase() === trimmedApp.toLowerCase()) ??
           windows.find((win) => win.appName.toLowerCase() === trimmedApp.toLowerCase()) ??
           windows.find((win) => win.appName.toLowerCase().includes(trimmedApp.toLowerCase()));
-        if (match === undefined) {
-          windows = yield* listWindowsCached(true);
-          match =
-            windows.find((win) => win.bundleId?.toLowerCase() === trimmedApp.toLowerCase()) ??
-            windows.find((win) => win.appName.toLowerCase() === trimmedApp.toLowerCase()) ??
-            windows.find((win) => win.appName.toLowerCase().includes(trimmedApp.toLowerCase()));
-        }
         if (match === undefined) {
           const denyReason = SurfacePolicy.checkHardDeny({
             surface: "computer",
@@ -1044,18 +1085,37 @@ const make = Effect.fn("ComputerControlService.make")(function* (
   // Keeps streaming during pausedByHandoff so the human can see the live screen they are taking over.
   const captureOneFrame = Effect.gen(function* () {
     if (!(yield* driver.enabled)) {
+      lastFrameHash = null;
+      unchangedFrameStreak += 1;
       yield* mediaHub.publishStatus(COMPUTER_MEDIA_STREAM_ID, {
         state: "unavailable",
-        detail: "Computer Use is turned off. Enable it in Settings → Computer.",
+        detail: "Computer Use is turned off. Enable it in Settings → Control.",
       });
       return;
     }
     let host = yield* driver.status;
     if (!host.running) {
-      yield* driver.acquire.pipe(Effect.ignore);
-      host = yield* driver.status;
+      const canAutoAcquire =
+        host.failure === undefined &&
+        host.install?.state !== "error" &&
+        host.install?.state !== "unsupported";
+      const now = yield* Clock.currentTimeMillis;
+      if (canAutoAcquire && now >= nextAcquireRetryAtMs) {
+        yield* driver.acquire.pipe(Effect.ignore);
+        host = yield* driver.status;
+        if (!host.running) {
+          acquireFailureStreak += 1;
+          nextAcquireRetryAtMs =
+            now + Math.min(30_000, 1_000 * 2 ** Math.min(5, acquireFailureStreak));
+        } else {
+          acquireFailureStreak = 0;
+          nextAcquireRetryAtMs = 0;
+        }
+      }
     }
     if (!host.running) {
+      lastFrameHash = null;
+      unchangedFrameStreak += 1;
       yield* mediaHub.publishStatus(COMPUTER_MEDIA_STREAM_ID, {
         state: "unavailable",
         detail: host.failure ?? "Cua Driver is starting or not installed yet.",
@@ -1105,6 +1165,8 @@ const make = Effect.fn("ComputerControlService.make")(function* (
     }).pipe(Effect.orElseSucceed(() => null));
 
     if (frame === null) {
+      lastFrameHash = null;
+      unchangedFrameStreak += 1;
       yield* mediaHub.publishStatus(COMPUTER_MEDIA_STREAM_ID, {
         state: "idle",
         detail: "Waiting for an active window.",
@@ -1326,11 +1388,13 @@ const make = Effect.fn("ComputerControlService.make")(function* (
       `Inspect ${targetLabel}`,
       win?.title,
     );
+    yield* assertRemoteAllowed(caller);
     yield* assertAgentMayOperate(caller);
 
     const updatedControl = yield* updateControl(
       {
         activeThreadId: caller.threadId,
+        activeLeaseOwner: leaseOwnerOf(caller),
         activeApp: targetLabel,
         ...(win !== undefined
           ? { activeWindowId: win.windowId, activeWindowTitle: win.title }
@@ -1345,16 +1409,18 @@ const make = Effect.fn("ComputerControlService.make")(function* (
     const maxImageDimension = Math.min(1920, Math.max(480, options.maxImageDimension ?? 1280));
 
     if (win !== undefined && win.pid !== undefined) {
-      const state = yield* withDriverClient((client) =>
-        client.getWindowState({
-          pid: win.pid!,
-          windowId: BigInt(win.windowId),
-          query: options.query,
-          includeAccessibilityTree: includeTree,
-          includeScreenshot: includeImage,
-          maxElements,
-          maxImageDimension,
-        }),
+      const state = yield* withDriverClientChecked(
+        (client) =>
+          client.getWindowState({
+            pid: win.pid!,
+            windowId: BigInt(win.windowId),
+            query: options.query,
+            includeAccessibilityTree: includeTree,
+            includeScreenshot: includeImage,
+            maxElements,
+            maxImageDimension,
+          }),
+        () => checkAgentMayOperateSync(caller, generation),
       );
 
       const nextRefs = new Map<
@@ -1434,8 +1500,9 @@ const make = Effect.fn("ComputerControlService.make")(function* (
       };
     }
 
-    const desktop = yield* withDriverClient((client) =>
-      client.getDesktopState({ maxImageDimension }),
+    const desktop = yield* withDriverClientChecked(
+      (client) => client.getDesktopState({ maxImageDimension }),
+      () => checkAgentMayOperateSync(caller, generation),
     );
     const img = includeImage ? desktop.images[0] : undefined;
     let width = maxImageDimension;
@@ -1531,11 +1598,12 @@ const make = Effect.fn("ComputerControlService.make")(function* (
         win?.title,
       );
 
+      yield* assertRemoteAllowed(caller);
       yield* assertAgentMayOperate(caller);
 
       const cacheKey =
         options.batchId !== undefined
-          ? `${caller.threadId ?? caller.provenance.kind}:${targetName}:${options.batchId}`
+          ? `${leaseOwnerOf(caller)}:${targetName}:${options.batchId}`
           : undefined;
       if (cacheKey !== undefined) {
         const cached = idempotencyCache.get(cacheKey);
@@ -1548,6 +1616,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
         {
           controller: "agent",
           activeThreadId: caller.threadId,
+          activeLeaseOwner: leaseOwnerOf(caller),
           activeApp: targetLabel,
           ...(win !== undefined
             ? { activeWindowId: win.windowId, activeWindowTitle: win.title }
@@ -1590,6 +1659,43 @@ const make = Effect.fn("ComputerControlService.make")(function* (
           continue;
         }
 
+        // Revalidate live window state before every input primitive so mid-batch tab/title
+        // switches to protected targets (e.g. T3 Code or password managers) halt immediately.
+        const liveWindows = yield* listWindowsCached(true);
+        if (win !== undefined) {
+          const liveWin = liveWindows.find((candidate) => candidate.windowId === win.windowId);
+          if (liveWin === undefined) {
+            failedIndex = i;
+            errorDetail = `Target window '${win.appName}' closed mid-batch.`;
+            break;
+          }
+          const liveDeny = SurfacePolicy.checkHardDeny({
+            surface: "computer",
+            target: liveWin.bundleId ?? liveWin.appName,
+            targetLabel: liveWin.appName,
+            windowTitle: liveWin.title,
+          });
+          if (liveDeny !== null) {
+            failedIndex = i;
+            errorDetail = liveDeny;
+            break;
+          }
+        } else {
+          // Fail closed for desktop input whenever the focused frontmost window is protected.
+          const focused = liveWindows.find((candidate) => candidate.focused);
+          if (focused !== undefined && isHardDeniedWindow(focused)) {
+            failedIndex = i;
+            errorDetail =
+              SurfacePolicy.checkHardDeny({
+                surface: "computer",
+                target: focused.bundleId ?? focused.appName,
+                targetLabel: focused.appName,
+                windowTitle: focused.title,
+              }) ?? "Desktop input blocked because a protected window is currently focused.";
+            break;
+          }
+        }
+
         const actionRef = "ref" in action ? action.ref : undefined;
         let resolvedElementIndex: number | undefined;
         if (actionRef !== undefined) {
@@ -1599,9 +1705,9 @@ const make = Effect.fn("ComputerControlService.make")(function* (
             errorDetail = `Element ref ${actionRef} is stale or unknown (current generation ${startGen}). Call computer_snapshot first.`;
             break;
           }
-          if (win !== undefined && entry.windowId !== win.windowId) {
+          if (win === undefined || entry.windowId !== win.windowId) {
             failedIndex = i;
-            errorDetail = `Element ref ${actionRef} belongs to another window, not ${win.appName}. Call computer_snapshot first.`;
+            errorDetail = `Element ref ${actionRef} does not belong to the active target window. Call computer_snapshot first.`;
             break;
           }
           resolvedElementIndex = entry.elementIndex;
@@ -1625,6 +1731,22 @@ const make = Effect.fn("ComputerControlService.make")(function* (
           if (fromErr !== null || toErr !== null) {
             failedIndex = i;
             errorDetail = fromErr ?? toErr ?? "Invalid drag coordinates.";
+            break;
+          }
+        } else if (action.kind === "scroll") {
+          if (!Number.isFinite(action.deltaY)) {
+            failedIndex = i;
+            errorDetail = `Invalid scroll deltaY (${action.deltaY}).`;
+            break;
+          }
+          const scrollX =
+            action.x ?? (win?.bounds !== undefined ? Math.round(win.bounds.width / 2) : 400);
+          const scrollY =
+            action.y ?? (win?.bounds !== undefined ? Math.round(win.bounds.height / 2) : 400);
+          const boundsErr = validateWindowPoint(scrollX, scrollY);
+          if (boundsErr !== null) {
+            failedIndex = i;
+            errorDetail = boundsErr;
             break;
           }
         }
@@ -1664,12 +1786,20 @@ const make = Effect.fn("ComputerControlService.make")(function* (
                     delivery_mode: deliveryMode,
                   });
                   if (focusClick.isError) return focusClick;
+                  const afterFocusErr = checkAgentMayOperateSync(caller, startGen);
+                  if (afterFocusErr !== null) {
+                    return { isError: true, text: afterFocusErr.detail, images: [] };
+                  }
                 }
                 const typed = await client.callTool("type_text", {
                   target: targetPayload,
                   text: action.text,
                 });
                 if (!typed.isError && action.submit) {
+                  const afterTypeErr = checkAgentMayOperateSync(caller, startGen);
+                  if (afterTypeErr !== null) {
+                    return { isError: true, text: afterTypeErr.detail, images: [] };
+                  }
                   return client.callTool("press_key", {
                     target: targetPayload,
                     key: "Return",
@@ -1691,8 +1821,12 @@ const make = Effect.fn("ComputerControlService.make")(function* (
               case "scroll":
                 return client.callTool("scroll", {
                   target: targetPayload,
-                  x: action.x ?? 400,
-                  y: action.y ?? 400,
+                  x:
+                    action.x ??
+                    (win?.bounds !== undefined ? Math.round(win.bounds.width / 2) : 400),
+                  y:
+                    action.y ??
+                    (win?.bounds !== undefined ? Math.round(win.bounds.height / 2) : 400),
                   direction: action.deltaY >= 0 ? "down" : "up",
                   amount: Math.max(1, Math.min(20, Math.round(Math.abs(action.deltaY) / 40) || 3)),
                   delivery_mode: deliveryMode,
@@ -1755,6 +1889,13 @@ const make = Effect.fn("ComputerControlService.make")(function* (
   const appOperation: ComputerControlService["Service"]["appOperation"] = Effect.fn(
     "ComputerControlService.appOperation",
   )(function* (caller, options) {
+    yield* assertRemoteAllowed(caller);
+    if (!(yield* driver.enabled)) {
+      return yield* new ComputerControlError({
+        code: "disabled",
+        detail: "Computer Use is disabled. Enable it in Settings → Control.",
+      });
+    }
     if (options.action === "list") {
       const allWindows = yield* listWindowsCached(true);
       const allApps = yield* listAppsCached(true, allWindows);
@@ -1815,7 +1956,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
           detail: rawDeny,
         });
       }
-      const windows = yield* listWindowsCached(false);
+      const windows = yield* listWindowsCached(true);
       const matchedWin = windows.find((win) => windowMatchesAppHint(win, trimmedApp));
       if (matchedWin !== undefined) {
         resolvedWindow = matchedWin;
@@ -1844,6 +1985,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
       resolvedWindowTitle,
     );
 
+    yield* assertRemoteAllowed(caller);
     yield* assertAgentMayOperate(caller);
 
     const toolName =
@@ -1889,9 +2031,23 @@ const make = Effect.fn("ComputerControlService.make")(function* (
   const handoff: ComputerControlService["Service"]["handoff"] = Effect.fn(
     "ComputerControlService.handoff",
   )(function* (caller, options) {
+    yield* assertRemoteAllowed(caller);
+    if (!(yield* driver.enabled)) {
+      return yield* new ComputerControlError({
+        code: "disabled",
+        detail: "Computer Use is disabled. Enable it in Settings → Control.",
+      });
+    }
     if (options.action === "status") {
       return controlState;
     }
+    if (caller.interactionMode === "plan") {
+      return yield* new ComputerControlError({
+        code: "policy-denied",
+        detail: "Computer handoff pause is blocked in plan mode.",
+      });
+    }
+    yield* assertAgentMayOperate(caller);
 
     return yield* updateControl(
       {
@@ -1900,6 +2056,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
         pausedBy: "agent",
         handoffReason: options.reason ?? "The agent paused and asked you to take over.",
         activeThreadId: caller.threadId,
+        activeLeaseOwner: undefined,
       },
       true,
     );
@@ -1995,6 +2152,8 @@ const make = Effect.fn("ComputerControlService.make")(function* (
     snapshotState: buildSnapshotState(),
     events: eventsStream,
     installDriver: Effect.fn("ComputerControlService.installDriver")(function* (options) {
+      acquireFailureStreak = 0;
+      nextAcquireRetryAtMs = 0;
       if (options?.reinstall === true) {
         yield* invalidatePooledDriver;
       }

@@ -25,7 +25,7 @@ import {
   KeyboardIcon,
   KeyRoundIcon,
   MicIcon,
-  MonitorIcon,
+  MonitorSmartphoneIcon,
   PaletteIcon,
   SearchIcon,
   ServerIcon,
@@ -110,7 +110,7 @@ const SETTINGS_SECTION_ICONS: Readonly<
   "/settings/tools": PlugIcon,
   "/settings/threads": MessagesSquareIcon,
   "/settings/browser": GlobeIcon,
-  "/settings/computer": MonitorIcon,
+  "/settings/computer": MonitorSmartphoneIcon,
   "/settings/devices": SmartphoneIcon,
   "/settings/scheduled-tasks": CalendarClockIcon,
   "/settings/source-control": GitBranchIcon,
@@ -128,6 +128,8 @@ const SETTINGS_SECTION_ICONS: Readonly<
 const SETTINGS_DETAIL_PAGE_PARENTS: Readonly<Record<string, SettingsPath>> = {
   "/settings/diagnostics": "/settings/maintenance",
   "/settings/open-source-licenses": "/settings/about",
+  "/settings/browser": "/settings/computer",
+  "/settings/devices": "/settings/computer",
 };
 
 function scrollResultIntoView(row: HTMLElement | null) {

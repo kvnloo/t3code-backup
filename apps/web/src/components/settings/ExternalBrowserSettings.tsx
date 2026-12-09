@@ -133,7 +133,8 @@ export function ExternalBrowserSettings() {
   const updateSettings = useUpdateScopedSettings();
   const scope = useSettingsScope();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const environmentId = scope.environment?.environmentId ?? primaryEnvironmentId;
+  const environmentId = scope.environment?.environmentId ?? null;
+  const isPrimaryEnvironment = environmentId !== null && environmentId === primaryEnvironmentId;
   const environment = useEnvironment(environmentId);
   const httpBaseUrl = useEnvironmentHttpBaseUrl(environmentId);
   const hasAccessWrite = useEnvironmentScope(environmentId, AuthAccessWriteScope);
@@ -186,6 +187,7 @@ export function ExternalBrowserSettings() {
 
   const resolveServerOrigin = (): string => {
     if (
+      isPrimaryEnvironment &&
       !isElectron &&
       typeof window !== "undefined" &&
       /^https?:\/\//i.test(window.location.origin) &&
@@ -270,7 +272,7 @@ export function ExternalBrowserSettings() {
       hint: cfg.hint,
       zipUrl: `${origin}${cfg.zip}`,
     });
-    copyInstallText(command, gt`Install command copied for ${browserLabel}`);
+    copyInstallText(command, gt`Install command copied for ${{ browser: browserLabel }}`);
     setBusyAction(null);
   };
 
@@ -291,6 +293,7 @@ export function ExternalBrowserSettings() {
       return null;
     }
     const rawCandidates = [
+      isPrimaryEnvironment &&
       !isElectron &&
       typeof window !== "undefined" &&
       /^https?:\/\//i.test(window.location.origin) &&
@@ -553,17 +556,17 @@ export function ExternalBrowserSettings() {
                 {installPanel.kind === "installing" ? (
                   <>
                     <Loader2Icon className="size-3.5 animate-spin text-muted-foreground" />
-                    {gt`Installing ${installPanel.browserLabel} extension…`}
+                    {gt`Installing ${{ browser: installPanel.browserLabel }} extension…`}
                   </>
                 ) : installPanel.kind === "installed" ? (
                   <>
                     <CheckIcon className="size-3.5 text-success" />
-                    {gt`Installed ${installPanel.browserLabel} extension`}
+                    {gt`Installed ${{ browser: installPanel.browserLabel }} extension`}
                   </>
                 ) : installPanel.kind === "error" ? (
-                  gt`Could not install ${installPanel.browserLabel} extension`
+                  gt`Could not install ${{ browser: installPanel.browserLabel }} extension`
                 ) : (
-                  gt`Install ${installPanel.browserLabel} extension`
+                  gt`Install ${{ browser: installPanel.browserLabel }} extension`
                 )}
               </span>
               <div className="flex items-center gap-1.5">
@@ -604,7 +607,7 @@ export function ExternalBrowserSettings() {
                       onClick={() =>
                         copyInstallText(
                           installPanel.command,
-                          gt`Command copied for ${installPanel.browserLabel}`,
+                          gt`Command copied for ${{ browser: installPanel.browserLabel }}`,
                         )
                       }
                     >
@@ -757,7 +760,7 @@ export function ExternalBrowserSettings() {
                 >
                   <div className="min-w-0">
                     <div className="font-medium text-foreground">
-                      {gt`Allow access to ${approval.origin}?`}
+                      {gt`Allow access to ${{ origin: approval.origin }}?`}
                     </div>
                     <div className="truncate text-2xs text-muted-foreground">{approval.url}</div>
                   </div>

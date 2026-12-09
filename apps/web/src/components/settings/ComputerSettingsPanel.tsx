@@ -22,6 +22,7 @@ import { useEffect, useState } from "react";
 
 import { isElectron } from "~/env";
 import { readLocalApi } from "~/localApi";
+import { isLocalEnvironmentDisabled } from "~/localEnvironment";
 import { computerEnvironment, useComputerSnapshot } from "~/state/computer";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { useEnvironmentScope } from "~/state/session";
@@ -53,6 +54,7 @@ const formatBytes = (bytes: number): string => {
 };
 
 const resolveInstallSummary = (
+  connected: boolean,
   hasSnapshot: boolean,
   enabled: boolean,
   running: boolean,
@@ -65,6 +67,13 @@ const resolveInstallSummary = (
   readonly description: string;
   readonly progress?: { readonly current: number; readonly total: number; readonly label: string };
 } => {
+  if (!connected) {
+    return {
+      tone: "off",
+      badge: gt`Disconnected`,
+      description: gt`Connect to this environment to manage Computer Use.`,
+    };
+  }
   if (!hasSnapshot) {
     return {
       tone: "installing",
@@ -152,8 +161,11 @@ export function ComputerSettingsPanel() {
   const updateSettings = useUpdateScopedSettings();
   const scope = useSettingsScope();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const environmentId = scope.environment?.environmentId ?? primaryEnvironmentId;
-  const isLocalPrimary = environmentId !== null && environmentId === primaryEnvironmentId;
+  const environmentId = scope.environment?.environmentId ?? null;
+  const isLocalPrimary =
+    environmentId !== null &&
+    environmentId === primaryEnvironmentId &&
+    !isLocalEnvironmentDisabled();
   const snapshot = useComputerSnapshot(environmentId);
   const canConfigure = useEnvironmentScope(environmentId, AuthSettingsWriteScope);
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
@@ -183,6 +195,7 @@ export function ComputerSettingsPanel() {
   const recentJournal = snapshot?.recentJournal ?? [];
 
   const summary = resolveInstallSummary(
+    environmentId !== null,
     snapshot !== null,
     enabled,
     host?.running === true,
@@ -342,7 +355,7 @@ export function ComputerSettingsPanel() {
               ) : (
                 <>
                   <DownloadIcon className="size-3.5" />
-                  <span>{gt`Install automatically`}</span>
+                  <span>{gt`Install`}</span>
                 </>
               )}
             </Button>

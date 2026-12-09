@@ -667,20 +667,29 @@ const make = Effect.gen(function* ExternalBrowserGatewayMake() {
             yield* Queue.shutdown(outbound);
             if (!host) return;
             const removed = yield* SynchronizedRef.modify(stateRef, (current) => {
-              if (current.hosts.get(host.clientId)?.connectionId !== host.connectionId) {
-                return [false, current] as const;
+              const latest = current.hosts.get(host.clientId);
+              if (latest?.connectionId !== host.connectionId) {
+                return [null, current] as const;
               }
               const hosts = new Map(current.hosts);
               hosts.delete(host.clientId);
-              return [true, { ...current, hosts }] as const;
+              const tabIds = new Set(latest.tabs.map((tab) => tab.tabId));
+              const screencasts = new Map(current.screencasts);
+              for (const [key, cast] of current.screencasts) {
+                if (cast.clientId === host.clientId) {
+                  tabIds.add(cast.tabId);
+                  screencasts.delete(key);
+                }
+              }
+              return [Array.from(tabIds), { ...current, hosts, screencasts }] as const;
             });
-            if (removed) {
+            if (removed !== null) {
               if (Option.isSome(mediaHub)) {
                 yield* Effect.forEach(
-                  host.tabs,
-                  (tab) =>
+                  removed,
+                  (tabId) =>
                     mediaHub.value.endStream(
-                      `external-browser:${host.clientId}:${tab.tabId}`,
+                      `external-browser:${host.clientId}:${tabId}`,
                       "Browser host disconnected.",
                     ),
                   { discard: true },
@@ -886,10 +895,15 @@ const make = Effect.gen(function* ExternalBrowserGatewayMake() {
                     {
                       changedEntries: [] as ReadonlyArray<ExternalBrowserSyncedThread>,
                       clearedThreadIds: [] as ReadonlyArray<ThreadId>,
+                      removedTabIds: [] as ReadonlyArray<string>,
                     },
                     current,
                   ] as const;
                 }
+                const nextTabIds = new Set(message.tabs.map((tab) => tab.tabId));
+                const removedTabIds = existing.tabs
+                  .filter((tab) => !nextTabIds.has(tab.tabId))
+                  .map((tab) => tab.tabId);
                 const hosts = new Map(current.hosts);
                 const effectiveIncognito = message.incognito ?? existing.incognito;
                 hosts.set(host.clientId, {
@@ -935,7 +949,7 @@ const make = Effect.gen(function* ExternalBrowserGatewayMake() {
                 }
                 const syncDirty = changedEntries.length > 0 || clearedThreadIds.length > 0;
                 return [
-                  { changedEntries, clearedThreadIds },
+                  { changedEntries, clearedThreadIds, removedTabIds },
                   {
                     ...current,
                     hosts,
@@ -944,6 +958,17 @@ const make = Effect.gen(function* ExternalBrowserGatewayMake() {
                   },
                 ] as const;
               });
+              if (Option.isSome(mediaHub) && syncResult.removedTabIds.length > 0) {
+                yield* Effect.forEach(
+                  syncResult.removedTabIds,
+                  (tabId) =>
+                    mediaHub.value.endStream(
+                      `external-browser:${host.clientId}:${tabId}`,
+                      "Tab closed.",
+                    ),
+                  { discard: true },
+                );
+              }
               if (syncResult.changedEntries.length > 0 || syncResult.clearedThreadIds.length > 0) {
                 yield* Effect.forEach(
                   syncResult.changedEntries,
@@ -1005,12 +1030,12 @@ const make = Effect.gen(function* ExternalBrowserGatewayMake() {
               return;
             }
             case "frame": {
-              const streamId = `external-browser:${host.clientId}:${message.tabId}`;
-              let publishedToMediaHub = false;
+              // External browser live frames travel exclusively over dedicated binary `/api/surface-media/stream`
+              // so continuous screenshots never touch the main `/ws` RPC socket.
               if (Option.isSome(mediaHub)) {
+                const streamId = `external-browser:${host.clientId}:${message.tabId}`;
                 const subCount = yield* mediaHub.value.subscriberCount(streamId);
                 if (subCount > 0) {
-                  publishedToMediaHub = true;
                   const bytes = Buffer.from(message.dataBase64, "base64");
                   yield* mediaHub.value.publishImageFrame(
                     streamId,
@@ -1028,24 +1053,6 @@ const make = Effect.gen(function* ExternalBrowserGatewayMake() {
                     bytes,
                   );
                 }
-              }
-              if (!publishedToMediaHub) {
-                yield* emitToWatchers(host.clientId, message.threadId, message.tabId, {
-                  type: "frame",
-                  event: {
-                    clientId: host.clientId,
-                    threadId: message.threadId,
-                    tabId: message.tabId,
-                    mimeType: "image/jpeg",
-                    dataBase64: message.dataBase64,
-                    width: message.width,
-                    height: message.height,
-                    viewportWidth: message.viewportWidth,
-                    viewportHeight: message.viewportHeight,
-                    capturedAt: DateTime.formatIso(yield* DateTime.now),
-                    ...(message.stale === undefined ? {} : { stale: message.stale }),
-                  },
-                });
               }
               return;
             }

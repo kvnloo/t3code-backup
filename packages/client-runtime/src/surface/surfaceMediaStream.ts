@@ -18,6 +18,8 @@ export interface DecodedSurfaceMediaRecord {
 const TEXT_DECODER = new TextDecoder();
 const MAX_RECORD_BYTES = 16 * 1024 * 1024;
 const INITIAL_BUFFER_CAPACITY = 64 * 1024;
+const RECONNECT_INITIAL_MS = 500;
+const RECONNECT_MAX_MS = 10_000;
 
 /**
  * Stateful incremental parser for T3's versioned binary surface-media framing:
@@ -41,9 +43,8 @@ export class SurfaceMediaRecordParser {
     while (offset + SURFACE_MEDIA_ENVELOPE_HEADER_BYTES <= this.length) {
       const recordLength = view.getUint32(offset, false);
       if (recordLength < SURFACE_MEDIA_ENVELOPE_META_BYTES || recordLength > MAX_RECORD_BYTES) {
-        // Corrupt or oversized framing; reset buffer cleanly.
         this.length = 0;
-        return records;
+        throw new Error(`Corrupt surface media record length (${recordLength}).`);
       }
       const totalBytes = 4 + recordLength;
       if (offset + totalBytes > this.length) break;
@@ -98,10 +99,27 @@ export interface SurfaceMediaStreamCallbacks {
 
 const SOFT_DECODE_QUEUE = 8;
 
+const sleepAbortable = (ms: number, signal: AbortSignal): Promise<void> =>
+  new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    // @effect-diagnostics-next-line globalTimers:off -- Browser reconnect backoff outside Effect runtime.
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+
 /**
- * Connects to `/api/surface-media/stream` over streaming fetch and decodes either:
- * - H.264 AVCC access units via WebCodecs `VideoDecoder` (`optimizeForLatency: true`), or
- * - JPEG/PNG still/watch frames via `createImageBitmap`.
+ * Connects to `/api/surface-media/stream` over streaming fetch with capped exponential reconnect
+ * backoff and decodes either H.264 AVCC access units (WebCodecs) or JPEG/PNG still frames.
  */
 export function connectSurfaceMediaStream(
   url: string,
@@ -259,50 +277,66 @@ export function connectSurfaceMediaStream(
   };
 
   void (async () => {
-    try {
-      // @effect-diagnostics-next-line globalFetch:off -- Browser streaming ReadableStream reader outside Effect runtime.
-      const response = await fetch(url, {
-        method: "GET",
-        credentials: options?.credentials ?? "omit",
-        signal: controller.signal,
-      });
-      if (response.status === 401 || response.status === 403) {
-        callbacks.onUnauthorized?.();
-        return;
-      }
-      if (!response.ok || !response.body) {
-        throw new Error(`Media stream failed with HTTP ${response.status}.`);
-      }
-      const reader = response.body.getReader();
-      const parser = new SurfaceMediaRecordParser();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done || closed) break;
-        if (value) {
-          const batch = parser.push(value);
-          // Decode only the newest independent still image if multiple arrived in one chunk.
-          let lastImageIndex = -1;
-          for (let i = batch.length - 1; i >= 0; i--) {
-            if (batch[i]!.type === SURFACE_MEDIA_RECORD_TYPE.image) {
-              lastImageIndex = i;
-              break;
+    let retryDelayMs = RECONNECT_INITIAL_MS;
+    while (!controller.signal.aborted) {
+      let receivedAnyRecord = false;
+      try {
+        // @effect-diagnostics-next-line globalFetch:off -- Browser streaming ReadableStream reader outside Effect runtime.
+        const response = await fetch(url, {
+          method: "GET",
+          credentials: options?.credentials ?? "omit",
+          signal: controller.signal,
+        });
+        if (response.status === 401) {
+          callbacks.onUnauthorized?.();
+          return;
+        }
+        if (response.status === 403) {
+          callbacks.onError?.(new Error("Access to this media stream is forbidden."));
+          return;
+        }
+        if (!response.ok || !response.body) {
+          throw new Error(`Media stream failed with HTTP ${response.status}.`);
+        }
+        const reader = response.body.getReader();
+        const parser = new SurfaceMediaRecordParser();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done || closed) break;
+          if (value) {
+            const batch = parser.push(value);
+            if (batch.length > 0) {
+              receivedAnyRecord = true;
+              retryDelayMs = RECONNECT_INITIAL_MS;
             }
-          }
-          for (let i = 0; i < batch.length; i++) {
-            const record = batch[i]!;
-            if (record.type === SURFACE_MEDIA_RECORD_TYPE.image && i !== lastImageIndex) {
-              continue;
+            let lastImageIndex = -1;
+            for (let i = batch.length - 1; i >= 0; i--) {
+              if (batch[i]!.type === SURFACE_MEDIA_RECORD_TYPE.image) {
+                lastImageIndex = i;
+                break;
+              }
             }
-            await handleRecord(record);
+            for (let i = 0; i < batch.length; i++) {
+              const record = batch[i]!;
+              if (record.type === SURFACE_MEDIA_RECORD_TYPE.image && i !== lastImageIndex) {
+                continue;
+              }
+              await handleRecord(record);
+            }
           }
         }
+      } catch (error) {
+        if (!closed && !controller.signal.aborted) {
+          callbacks.onError?.(error instanceof Error ? error : new Error(String(error)));
+        }
+      } finally {
+        closeDecoder();
       }
-    } catch (error) {
-      if (!closed && !controller.signal.aborted) {
-        callbacks.onError?.(error instanceof Error ? error : new Error(String(error)));
-      }
-    } finally {
-      closeDecoder();
+      if (closed || controller.signal.aborted) break;
+      await sleepAbortable(retryDelayMs, controller.signal);
+      retryDelayMs = receivedAnyRecord
+        ? RECONNECT_INITIAL_MS
+        : Math.min(RECONNECT_MAX_MS, retryDelayMs * 2);
     }
   })();
 
@@ -319,8 +353,22 @@ export interface SurfaceMediaInputChannel {
   readonly close: () => void;
 }
 
-export function openSurfaceMediaInputChannel(wsUrl: string): SurfaceMediaInputChannel {
+export function openSurfaceMediaInputChannel(
+  wsUrl: string,
+  options?: { readonly onUnauthorized?: () => void },
+): SurfaceMediaInputChannel {
   const socket = new WebSocket(wsUrl);
+  let opened = false;
+  let closedByCaller = false;
+  socket.addEventListener("open", () => {
+    opened = true;
+  });
+  socket.addEventListener("close", (event) => {
+    if (closedByCaller) return;
+    if (event.code === 4401 || !opened) {
+      options?.onUnauthorized?.();
+    }
+  });
   return {
     send: (event) => {
       if (socket.readyState === WebSocket.OPEN) {
@@ -328,6 +376,7 @@ export function openSurfaceMediaInputChannel(wsUrl: string): SurfaceMediaInputCh
       }
     },
     close: () => {
+      closedByCaller = true;
       if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
         socket.close();
       }

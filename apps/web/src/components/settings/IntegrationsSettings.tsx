@@ -12,7 +12,6 @@ import {
 } from "./SurfaceSettingsChrome";
 import { useComputerSnapshot } from "~/state/computer";
 import { useExternalBrowserSnapshot } from "~/state/externalBrowser";
-import { usePrimaryEnvironmentId } from "~/state/environments";
 import {
   AuthSettingsWriteScope,
   BrowserImportFailureReason,
@@ -1687,8 +1686,7 @@ export function BrowserSettingsPanel() {
   const desktopOnly = !isElectron;
   const desktopOnlyMessage = desktopOnly ? gt`Only available in the desktop app.` : undefined;
   const scope = useSettingsScope();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const environmentId = scope.environment?.environmentId ?? primaryEnvironmentId;
+  const environmentId = scope.environment?.environmentId ?? null;
   const settings = useScopedSettings();
   const externalBrowser = useExternalBrowserSnapshot(environmentId);
   const computerSnapshot = useComputerSnapshot(environmentId);
@@ -1761,8 +1759,7 @@ export function BrowserSettingsPanel() {
 export function DevicesSettingsPanel() {
   const gt = useGT();
   const scope = useSettingsScope();
-  const primaryEnvironmentId = usePrimaryEnvironmentId();
-  const environmentId = scope.environment?.environmentId ?? primaryEnvironmentId;
+  const environmentId = scope.environment?.environmentId ?? null;
   const settings = useScopedSettings();
   const { state: deviceState } = useDeviceState(environmentId);
   const readiness = deviceHubReadiness(deviceState);
