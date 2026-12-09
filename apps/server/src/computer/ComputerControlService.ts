@@ -147,6 +147,16 @@ export const checkDesktopTargetSafe = (
         "Desktop input blocked because a protected window is currently in front."
       );
     }
+    const protectedOverlayAbove = protectedVisible.find((win) => {
+      const meta = getWindowStackMeta(win);
+      return meta !== undefined && !isNormalWindowLayer(win) && meta.zIndex! > frontmostZ!;
+    });
+    if (protectedOverlayAbove !== undefined) {
+      return (
+        hardDenyReasonForWindow(protectedOverlayAbove) ??
+        "Desktop input blocked because a protected panel is floating above the active window."
+      );
+    }
     for (const point of points) {
       if (protectedVisible.some((win) => win.bounds === undefined)) {
         return "Desktop pointer input blocked because a protected window has unknown bounds.";
@@ -1082,9 +1092,8 @@ const make = Effect.fn("ComputerControlService.make")(function* (
     Stream.runForEach((next) =>
       Effect.gen(function* () {
         const nextAllowed = next.allowRemoteComputerControl === true;
-        const wasAllowed = cachedRemoteAllowed;
         cachedRemoteAllowed = nextAllowed;
-        if (wasAllowed && !nextAllowed && activeLeaseOwner?.startsWith("peer:")) {
+        if (!nextAllowed && activeLeaseOwner?.startsWith("peer:")) {
           yield* updateControl(
             {
               controller: "unclaimed",

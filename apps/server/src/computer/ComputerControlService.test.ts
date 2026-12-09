@@ -397,6 +397,20 @@ describe("checkDesktopTargetSafe", () => {
     );
     expect(checkDesktopTargetSafe([appFront, t3, menuBar], [{ x: 1000, y: 200 }])).toBeNull();
     expect(checkDesktopTargetSafe([appFront, t3, menuBar], [{ x: 200, y: 200 }])).not.toBeNull();
+
+    // A floating protected panel (e.g. 1Password Quick Access / SecurityAgent on layer > 0)
+    // above the active normal-layer app must still block keyboard/desktop input with no points.
+    const onePasswordOverlay = setWindowStackMeta(
+      {
+        windowId: "4",
+        appName: "1Password",
+        title: "Quick Access",
+        bounds: { x: 400, y: 200, width: 500, height: 320 },
+        focused: false,
+      },
+      { zIndex: 120n, isOnScreen: true, layer: 3 },
+    );
+    expect(checkDesktopTargetSafe([appFront, onePasswordOverlay, menuBar])).not.toBeNull();
   });
 
   it("fails closed when stacking order is incomplete while a protected window is visible", () => {
