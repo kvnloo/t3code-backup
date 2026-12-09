@@ -32,9 +32,10 @@ import { Input } from "./ui/input";
 import { toastManager } from "./ui/toast";
 import { ThreadGroupIcon } from "./ProjectFavicon";
 
-const ProjectIconPickerDialog = lazy(() =>
+// The full Lucide set loads only when a group is edited.
+const LucideIconFields = lazy(() =>
   import("./settings/ProjectIconPickerDialog").then((module) => ({
-    default: module.ProjectIconPickerDialog,
+    default: module.LucideIconFields,
   })),
 );
 
@@ -127,7 +128,6 @@ function ThreadGroupDialog({ request }: { request: Request }) {
             ?.icon)
       : undefined,
   );
-  const [pickingIcon, setPickingIcon] = useState(false);
   const [busy, setBusy] = useState(false);
   const setGroups = useSetThreadGroups();
   const removing = request.kind === "dissolve";
@@ -167,7 +167,7 @@ function ThreadGroupDialog({ request }: { request: Request }) {
         if (!open && !busy) close();
       }}
     >
-      <DialogPopup className="sm:max-w-md">
+      <DialogPopup className={request.kind === "rename" ? "sm:max-w-lg" : "sm:max-w-md"}>
         <form
           className="flex min-h-0 flex-col"
           onSubmit={(event) => {
@@ -190,38 +190,52 @@ function ThreadGroupDialog({ request }: { request: Request }) {
           </DialogHeader>
           <DialogPanel>
             {removing ? null : (
-              <div className="flex gap-2">
-                {request.kind === "rename" ? (
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="outline"
-                    aria-label={gt`Choose group icon`}
-                    onClick={() => setPickingIcon(true)}
-                  >
-                    <ThreadGroupIcon icon={icon} className="size-4" />
-                  </Button>
-                ) : null}
-                <Input
-                  aria-label={gt`Group name`}
-                  autoFocus
-                  placeholder={gt`Group name`}
-                  value={name}
-                  maxLength={80}
-                  onChange={(event) => setName(event.target.value)}
-                />
-              </div>
+              <Input
+                aria-label={gt`Group name`}
+                autoFocus
+                placeholder={gt`Group name`}
+                value={name}
+                maxLength={80}
+                onChange={(event) => setName(event.target.value)}
+              />
             )}
-            {icon ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="ghost"
-                className="mt-2"
-                onClick={() => setIcon(undefined)}
-              >
-                <T>Use default icon</T>
-              </Button>
+            {request.kind === "rename" ? (
+              <div className="mt-4 flex flex-col gap-3">
+                <Suspense fallback={<div className="h-80" />}>
+                  <LucideIconFields
+                    color={icon?.color ?? "gray"}
+                    onColorChange={(color) => setIcon({ name: icon?.name ?? "list-tree", color })}
+                    iconName={icon?.name ?? "list-tree"}
+                    onIconNameChange={(iconName) =>
+                      setIcon({ name: iconName, color: icon?.color ?? "gray" })
+                    }
+                  />
+                </Suspense>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-muted-foreground">
+                    <T>Preview</T>
+                  </span>
+                  {icon ? (
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="ghost"
+                      onClick={() => setIcon(undefined)}
+                    >
+                      <T>Use default icon</T>
+                    </Button>
+                  ) : null}
+                </div>
+                <div
+                  aria-hidden
+                  className="flex h-8 items-center gap-2 rounded-md border border-border/60 px-2 text-sm font-medium"
+                >
+                  <ThreadGroupIcon icon={icon} className="size-4 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">
+                    {name.trim() || request.group.name}
+                  </span>
+                </div>
+              </div>
             ) : null}
             {request.kind === "add" && groups.length > 0 ? (
               <div className="mt-3 flex flex-col">
@@ -265,20 +279,6 @@ function ThreadGroupDialog({ request }: { request: Request }) {
           </DialogFooter>
         </form>
       </DialogPopup>
-      {pickingIcon ? (
-        <Suspense fallback={null}>
-          <ProjectIconPickerDialog
-            current={icon ? { kind: "lucide", ...icon } : null}
-            projectName={name}
-            forGroup
-            open
-            onOpenChange={setPickingIcon}
-            onSelect={(next) => {
-              if (next.kind === "lucide") setIcon({ name: next.name, color: next.color });
-            }}
-          />
-        </Suspense>
-      ) : null}
     </Dialog>
   );
 }

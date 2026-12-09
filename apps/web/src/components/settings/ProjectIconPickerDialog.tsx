@@ -41,17 +41,112 @@ function iconLabel(name: string): string {
     .join(" ");
 }
 
+/** The color swatches and the Lucide icon search, shared by project and thread-group pickers. */
+export function LucideIconFields({
+  color,
+  onColorChange,
+  iconName,
+  onIconNameChange,
+  showIcons = true,
+}: {
+  readonly color: ProjectIconColor;
+  readonly onColorChange: (color: ProjectIconColor) => void;
+  readonly iconName: string;
+  readonly onIconNameChange: (name: string) => void;
+  readonly showIcons?: boolean;
+}) {
+  const gt = useGT();
+  const m = useMessages();
+  const [query, setQuery] = useState("");
+  const icons = filterProjectIconNames(query);
+  const selectedColorClassName = projectIconColorClassName(color);
+  return (
+    <>
+      <div>
+        <div className="mb-2 text-xs font-medium text-muted-foreground">
+          <T>Color</T>
+        </div>
+        <div className="flex flex-wrap gap-1.5" role="group" aria-label={gt`Icon color`}>
+          {PROJECT_ICON_COLORS.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              aria-label={m(option.label)}
+              aria-pressed={color === option.value}
+              className={cn(
+                "flex size-6 items-center justify-center rounded-full border border-transparent outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                color === option.value && "border-foreground/64",
+              )}
+              onClick={() => onColorChange(option.value)}
+            >
+              <span className={cn("size-4 rounded-full", option.swatchClassName)} />
+            </button>
+          ))}
+        </div>
+      </div>
+      {showIcons ? (
+        <>
+          {/* Native search inputs clear on Escape even during IME composition. */}
+          <Input
+            type="text"
+            role="searchbox"
+            value={query}
+            aria-label={gt`Search Lucide icons`}
+            placeholder={gt`Search all Lucide icons`}
+            onChange={(event) => setQuery(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || event.nativeEvent.isComposing || event.keyCode === 229)
+                return;
+              if (!query && !event.repeat) return;
+              event.stopPropagation();
+              setQuery("");
+            }}
+          />
+          {/* A fixed height keeps the centered dialog still as results change; the wrapper
+            sizes it because ScrollArea's own `size-full` beats a height class. */}
+          <div className="h-64">
+            <ScrollArea scrollFade>
+              {icons.length === 0 ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">
+                  <T>No icons found.</T>
+                </p>
+              ) : (
+                <div className="grid grid-cols-8 gap-1 p-0.5 sm:grid-cols-10">
+                  {icons.map((name) => (
+                    <button
+                      key={name}
+                      type="button"
+                      aria-label={iconLabel(name)}
+                      aria-pressed={iconName === name}
+                      className={cn(
+                        "flex aspect-square items-center justify-center rounded-md border border-transparent outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        iconName === name && "border-border bg-accent",
+                        selectedColorClassName,
+                      )}
+                      onClick={() => onIconNameChange(name)}
+                    >
+                      <PickerIcon name={name} />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </ScrollArea>
+          </div>
+        </>
+      ) : null}
+    </>
+  );
+}
+
 export function ProjectIconPickerDialog({
   current,
   projectName,
-  forGroup = false,
   open,
   onOpenChange,
   onSelect,
 }: {
   readonly current: ProjectIconOverride | null;
   readonly projectName: string;
-  readonly forGroup?: boolean;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onSelect: (icon: ProjectIconOverride) => void;
@@ -63,7 +158,6 @@ export function ProjectIconPickerDialog({
         <ProjectIconPickerBody
           current={current}
           projectName={projectName}
-          forGroup={forGroup}
           onClose={() => onOpenChange(false)}
           onSelect={onSelect}
         />
@@ -75,13 +169,11 @@ export function ProjectIconPickerDialog({
 function ProjectIconPickerBody({
   current,
   projectName,
-  forGroup,
   onClose,
   onSelect,
 }: {
   readonly current: ProjectIconOverride | null;
   readonly projectName: string;
-  readonly forGroup: boolean;
   readonly onClose: () => void;
   readonly onSelect: (icon: ProjectIconOverride) => void;
 }) {
@@ -90,7 +182,7 @@ function ProjectIconPickerBody({
   const automatic = deriveProjectIdentity(projectName);
   const [mode, setMode] = useState<ProjectIconOverride["kind"]>(current?.kind ?? "lucide");
   const [iconName, setIconName] = useState<string>(
-    current?.kind === "lucide" ? current.name : forGroup ? "list-tree" : DEFAULT_ICON,
+    current?.kind === "lucide" ? current.name : DEFAULT_ICON,
   );
   const [color, setColor] = useState<ProjectIconColor>(
     current && current.kind !== "emoji" ? current.color : automatic.color,
@@ -99,11 +191,8 @@ function ProjectIconPickerBody({
     current?.kind === "monogram" ? current.text : automatic.monogram,
   );
   const [emoji, setEmoji] = useState(current?.kind === "emoji" ? current.emoji : "💻");
-  const [query, setQuery] = useState("");
   const [customEmoji, setCustomEmoji] = useState("");
 
-  const icons = filterProjectIconNames(query);
-  const selectedColorClassName = projectIconColorClassName(color);
   const monogram = letters.normalize("NFKC").trim().toUpperCase();
   const validMonogram = isValidProjectMonogram(monogram);
   const save = () => {
@@ -122,118 +211,44 @@ function ProjectIconPickerBody({
     <>
       <DialogHeader>
         <DialogTitle>
-          {forGroup ? <T>Choose group icon</T> : <T>Choose project icon</T>}
+          <T>Choose project icon</T>
         </DialogTitle>
         <DialogDescription>
-          {forGroup ? (
-            <T>Choose an icon and a color.</T>
-          ) : (
-            <T>Choose an icon, emoji, or monogram.</T>
-          )}
+          <T>Choose an icon, emoji, or monogram.</T>
         </DialogDescription>
       </DialogHeader>
       <DialogPanel className="flex min-h-0 flex-col">
-        {forGroup ? null : (
-          <ToggleGroup
-            aria-label={gt`Icon type`}
-            variant="segmented"
-            value={[mode]}
-            onValueChange={(next) => {
-              const value = next[0];
-              if (value === "lucide" || value === "emoji" || value === "monogram") setMode(value);
-            }}
-          >
-            <Toggle value="lucide">
-              <T>Icons</T>
-            </Toggle>
-            <Toggle value="emoji">
-              <T>Emoji</T>
-            </Toggle>
-            <Toggle value="monogram">
-              <T>Monogram</T>
-            </Toggle>
-          </ToggleGroup>
-        )}
+        <ToggleGroup
+          aria-label={gt`Icon type`}
+          variant="segmented"
+          value={[mode]}
+          onValueChange={(next) => {
+            const value = next[0];
+            if (value === "lucide" || value === "emoji" || value === "monogram") setMode(value);
+          }}
+        >
+          <Toggle value="lucide">
+            <T>Icons</T>
+          </Toggle>
+          <Toggle value="emoji">
+            <T>Emoji</T>
+          </Toggle>
+          <Toggle value="monogram">
+            <T>Monogram</T>
+          </Toggle>
+        </ToggleGroup>
 
         {mode !== "emoji" ? (
-          <div>
-            <div className="mb-2 text-xs font-medium text-muted-foreground">
-              <T>Color</T>
-            </div>
-            <div className="flex flex-wrap gap-1.5" role="group" aria-label={gt`Icon color`}>
-              {PROJECT_ICON_COLORS.map((option) => (
-                <button
-                  key={option.value}
-                  type="button"
-                  aria-label={m(option.label)}
-                  aria-pressed={color === option.value}
-                  className={cn(
-                    "flex size-6 items-center justify-center rounded-full border border-transparent outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                    color === option.value && "border-foreground/64",
-                  )}
-                  onClick={() => setColor(option.value)}
-                >
-                  <span className={cn("size-4 rounded-full", option.swatchClassName)} />
-                </button>
-              ))}
-            </div>
-          </div>
+          <LucideIconFields
+            color={color}
+            onColorChange={setColor}
+            iconName={iconName}
+            onIconNameChange={setIconName}
+            showIcons={mode === "lucide"}
+          />
         ) : null}
 
-        {mode === "lucide" ? (
-          <>
-            {/* Native search inputs clear on Escape even during IME composition. */}
-            <Input
-              type="text"
-              role="searchbox"
-              value={query}
-              aria-label={gt`Search Lucide icons`}
-              placeholder={gt`Search all Lucide icons`}
-              onChange={(event) => setQuery(event.currentTarget.value)}
-              onKeyDown={(event) => {
-                if (
-                  event.key !== "Escape" ||
-                  event.nativeEvent.isComposing ||
-                  event.keyCode === 229
-                )
-                  return;
-                if (!query && !event.repeat) return;
-                event.stopPropagation();
-                setQuery("");
-              }}
-            />
-            {/* A fixed height keeps the centered dialog still as results change; the wrapper
-                sizes it because ScrollArea's own `size-full` beats a height class. */}
-            <div className="h-64">
-              <ScrollArea scrollFade>
-                {icons.length === 0 ? (
-                  <p className="py-8 text-center text-sm text-muted-foreground">
-                    <T>No icons found.</T>
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-8 gap-1 p-0.5 sm:grid-cols-10">
-                    {icons.map((name) => (
-                      <button
-                        key={name}
-                        type="button"
-                        aria-label={iconLabel(name)}
-                        aria-pressed={iconName === name}
-                        className={cn(
-                          "flex aspect-square items-center justify-center rounded-md border border-transparent outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
-                          iconName === name && "border-border bg-accent",
-                          selectedColorClassName,
-                        )}
-                        onClick={() => setIconName(name)}
-                      >
-                        <PickerIcon name={name} />
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </ScrollArea>
-            </div>
-          </>
-        ) : mode === "monogram" ? (
+        {mode === "lucide" ? null : mode === "monogram" ? (
           <div className="flex items-center gap-4 py-2">
             <ProjectMonogram
               text={validMonogram ? monogram : automatic.monogram}
