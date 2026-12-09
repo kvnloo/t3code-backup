@@ -2305,11 +2305,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const outline = outlines.get(key);
         if (!outline) return [{ kind: "thread", key, section }];
         const group = outline.group.id;
+        const hidden = outline.collapsed && key !== routeRowThreadKey;
         return [
           ...(outline.members[0] === thread
             ? [{ kind: "group" as const, key: outline.id, section, group }]
             : []),
-          { kind: "thread", key, section, group, ...(outline.collapsed ? { hidden: true } : {}) },
+          { kind: "thread", key, section, group, ...(hidden ? { hidden: true } : {}) },
         ];
       });
     // Boring mode keeps a pinned open project or one the user filtered to, so it can start a thread.

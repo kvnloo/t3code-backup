@@ -143,14 +143,10 @@ export function useSidebarOutlines(input: {
     NO_COLLAPSED_GROUPS,
     CollapsedGroupIds,
   );
-  // Opening a thread in a collapsed group shows the group and keeps the saved choice.
-  const [revealedGroupId, setRevealedGroupId] = useState<string | null>(null);
-  const collapsed = new Set(stored.filter((id) => id !== revealedGroupId));
+  const collapsed = new Set(stored);
   const toggleGroup = (groupId: string) => {
     if (collapsed.has(groupId)) {
       setStored((ids) => ids.filter((id) => id !== groupId));
-    } else if (revealedGroupId === groupId && stored.includes(groupId)) {
-      setRevealedGroupId(null);
     } else {
       // The list can hide a group's threads, so ids it does not show stay saved. The cap bounds storage.
       setStored((ids) => [...ids, groupId].slice(-MAX_COLLAPSED_GROUPS));
@@ -163,13 +159,6 @@ export function useSidebarOutlines(input: {
     input.projects,
     input.settledThreads,
   );
-  // The route can arrive before its thread loads, so it stays pending until its row is listed.
-  const [previousRoute, setPreviousRoute] = useState<string | null>(null);
-  if (previousRoute !== routeKey) {
-    const outline = routeKey ? outlines.get(routeKey) : null;
-    if (outline?.collapsed) setRevealedGroupId(outline.group.id);
-    if (routeKey === null || outline || threadKeys.includes(routeKey)) setPreviousRoute(routeKey);
-  }
   return {
     /** By thread key. */
     outlines,

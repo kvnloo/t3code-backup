@@ -459,6 +459,51 @@ describe("sidebar thread click", () => {
   });
 });
 
+describe("sidebar thread groups", () => {
+  it("keeps the open thread listed under its collapsed group", async () => {
+    const activeProject = project("active");
+    const group = { id: "acme", name: "Acme" };
+    const threads = [0, 1, 2].map((index) => ({
+      ...threadShell(activeProject.id, index),
+      group,
+    }));
+    const routeThreadRef: ScopedThreadRef = {
+      environmentId: activeProject.environmentId,
+      threadId: threads[1]!.id,
+    };
+    using stack = new DisposableStack();
+    localStorage.setItem("t3code:sidebar:collapsed-groups", JSON.stringify([group.id]));
+    stack.defer(() => localStorage.removeItem("t3code:sidebar:collapsed-groups"));
+    vi.mocked(useProjects).mockReturnValue([activeProject]);
+    vi.mocked(useQuietThreadShells).mockReturnValue(threads);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef: routeThreadRef });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: null,
+      defaultProjectRef: {
+        environmentId: activeProject.environmentId,
+        projectId: activeProject.id,
+      },
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef,
+    });
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+      { router: "/local/thread-1" },
+    );
+
+    const heading = screen.getByRole("button", { name: /^Acme/ });
+    await expect.element(heading).toHaveAttribute("aria-expanded", "false");
+    await expect.element(screen.getByText("Thread 1").first()).toBeVisible();
+    expect(screen.getByText("Thread 0").elements()).toHaveLength(0);
+    expect(screen.getByText("Thread 2").elements()).toHaveLength(0);
+  });
+});
+
 describe("sidebar settled pagination", () => {
   it("retries a failed page without revealing another one", async () => {
     // Threads below `loaded` are listed; a page past them fails while `failing` is set.
