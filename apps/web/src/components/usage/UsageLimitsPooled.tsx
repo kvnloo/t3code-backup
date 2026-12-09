@@ -681,36 +681,37 @@ function PoolSection({
           {label}
         </h2>
         {optionalGroups.length > 0 ? (
-          <Menu>
-            <MenuTrigger
-              render={
-                <Button
-                  variant="ghost-muted"
-                  size="icon-xs"
-                  className="-my-1 ms-auto sm:-my-0.5"
-                  aria-label={gt`More ${{ provider: label }} limits`}
-                />
-              }
-            >
-              <EllipsisIcon aria-hidden />
-            </MenuTrigger>
-            <MenuPopup align="end">
-              <MenuGroup>
-                <MenuGroupLabel>
-                  <T context="heading above checkboxes for extra usage limits">Also show</T>
-                </MenuGroupLabel>
-                {optionalGroups.map((group) => (
-                  <MenuCheckboxItem
-                    key={group.id}
-                    checked={group.shown}
-                    onCheckedChange={(shown) => onShowLimitGroup(group.id, shown)}
-                  >
-                    {group.label}
-                  </MenuCheckboxItem>
-                ))}
-              </MenuGroup>
-            </MenuPopup>
-          </Menu>
+          <div className="-my-1 ms-auto sm:-my-0.5">
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    variant="ghost-muted"
+                    size="icon-xs"
+                    aria-label={gt`More ${{ provider: label }} limits`}
+                  />
+                }
+              >
+                <EllipsisIcon aria-hidden />
+              </MenuTrigger>
+              <MenuPopup align="end">
+                <MenuGroup>
+                  <MenuGroupLabel>
+                    <T context="heading above checkboxes for extra usage limits">Also show</T>
+                  </MenuGroupLabel>
+                  {optionalGroups.map((group) => (
+                    <MenuCheckboxItem
+                      key={group.id}
+                      checked={group.shown}
+                      onCheckedChange={(shown) => onShowLimitGroup(group.id, shown)}
+                    >
+                      {group.label}
+                    </MenuCheckboxItem>
+                  ))}
+                </MenuGroup>
+              </MenuPopup>
+            </Menu>
+          </div>
         ) : null}
       </div>
       {windows.map((window) => {
