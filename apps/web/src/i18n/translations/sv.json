@@ -23149,6 +23149,6 @@
   "fd57ce952a2aa416": "valfritt",
   "22061727f95c9104": "Kontrollskript",
   "b751a2090c6d9411": "Körs före varje schemalagd körning. Agenten startar bara om skriptet avslutas med 0.",
-  "94f50e8b010fc2a3": ["Search ", ["scope"], "s"],
-  "8339fc19b56baaaa": ["Search ", ["scope"], "s…"]
+  "94f50e8b010fc2a3": ["Sök ", ["scope"], "s"],
+  "8339fc19b56baaaa": ["Sök ", ["scope"], "s…"]
 }

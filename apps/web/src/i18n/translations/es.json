@@ -23308,6 +23308,6 @@
   "fd57ce952a2aa416": "opcional",
   "22061727f95c9104": "Script de control",
   "b751a2090c6d9411": "Se ejecuta antes de cada ejecución programada. El agente solo empieza si termina con 0.",
-  "94f50e8b010fc2a3": ["Search ", ["scope"], "s"],
-  "8339fc19b56baaaa": ["Search ", ["scope"], "s…"]
+  "94f50e8b010fc2a3": ["Buscar ", ["scope"], "s"],
+  "8339fc19b56baaaa": ["Buscar ", ["scope"], "s…"]
 }

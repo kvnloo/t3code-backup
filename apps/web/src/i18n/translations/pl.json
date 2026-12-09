@@ -24942,6 +24942,6 @@
   "fd57ce952a2aa416": "opcjonalnie",
   "22061727f95c9104": "Skrypt warunku",
   "b751a2090c6d9411": "Uruchamia się przed każdym zaplanowanym uruchomieniem. Agent startuje tylko, gdy skrypt zakończy się kodem 0.",
-  "94f50e8b010fc2a3": ["Search ", ["scope"], "s"],
-  "8339fc19b56baaaa": ["Search ", ["scope"], "s…"]
+  "94f50e8b010fc2a3": ["Szukaj: ", ["scope"]],
+  "8339fc19b56baaaa": ["Szukaj: ", ["scope"], "…"]
 }
