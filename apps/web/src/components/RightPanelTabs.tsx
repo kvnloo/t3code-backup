@@ -457,7 +457,9 @@ function RightPanelEmptyState(props: {
             icon: Monitor,
             shortcut: "C",
             available: props.deviceAvailable,
-            disabledReason: messages(SURFACE_UNAVAILABLE_HINTS.device),
+            disabledReason: messages(
+              msg("Connect to this environment to watch or control its computer."),
+            ),
             onClick: props.onAddComputer,
           },
         ]
@@ -1436,7 +1438,9 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             icon: Monitor,
             shortcut: "C",
             available: props.deviceAvailable,
-            disabledReason: messages(SURFACE_DISABLED_REASONS.device),
+            disabledReason: messages(
+              msg("Connect to this environment to watch or control its computer."),
+            ),
             onClick: props.onAddComputer,
           },
         ]

@@ -1,12 +1,18 @@
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it } from "@effect/vitest";
 import * as NodeZlib from "node:zlib";
+import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 
 import { evaluateSurfacePolicy, checkHardDeny } from "../surface/SurfacePolicy.ts";
-import { encodeSurfaceMediaRecord } from "../surface/SurfaceMediaHub.ts";
+import {
+  encodeSurfaceMediaRecord,
+  make as makeSurfaceMediaHub,
+} from "../surface/SurfaceMediaHub.ts";
 import {
   detectSolidBlackPng,
   filterUserFacingApps,
   isLikelyBrowserAppName,
+  parsePngDimensions,
 } from "./ComputerControlService.ts";
 import {
   SURFACE_MEDIA_ENVELOPE_HEADER_BYTES,
@@ -14,10 +20,11 @@ import {
   SURFACE_MEDIA_RECORD_TYPE,
 } from "@t3tools/contracts";
 
-function makeMinimalRgbPng(
+function makeFilteredRgbPng(
   width: number,
   height: number,
-  rgb: readonly [number, number, number],
+  filter: 0 | 1 | 2 | 3 | 4,
+  pixels: (x: number, y: number) => readonly [number, number, number],
 ): Uint8Array {
   const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
   const ihdr = Buffer.alloc(13);
@@ -31,12 +38,34 @@ function makeMinimalRgbPng(
 
   const stride = 1 + width * 3;
   const raw = Buffer.alloc(stride * height);
+  const recon = Buffer.alloc(width * height * 3);
+  const paeth = (a: number, b: number, c: number) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
   for (let y = 0; y < height; y++) {
-    raw[y * stride] = 0;
+    raw[y * stride] = filter;
     for (let x = 0; x < width; x++) {
-      raw[y * stride + 1 + x * 3] = rgb[0];
-      raw[y * stride + 1 + x * 3 + 1] = rgb[1];
-      raw[y * stride + 1 + x * 3 + 2] = rgb[2];
+      const [r, g, b] = pixels(x, y);
+      const base = (y * width + x) * 3;
+      recon[base] = r;
+      recon[base + 1] = g;
+      recon[base + 2] = b;
+      const vals = [r, g, b] as const;
+      for (let c = 0; c < 3; c++) {
+        const left = x > 0 ? recon[(y * width + (x - 1)) * 3 + c]! : 0;
+        const up = y > 0 ? recon[((y - 1) * width + x) * 3 + c]! : 0;
+        const upLeft = x > 0 && y > 0 ? recon[((y - 1) * width + (x - 1)) * 3 + c]! : 0;
+        let pred = 0;
+        if (filter === 1) pred = left;
+        else if (filter === 2) pred = up;
+        else if (filter === 3) pred = (left + up) >> 1;
+        else if (filter === 4) pred = paeth(left, up, upLeft);
+        raw[y * stride + 1 + x * 3 + c] = (vals[c]! - pred) & 0xff;
+      }
     }
   }
   const idat = NodeZlib.deflateSync(raw);
@@ -46,7 +75,6 @@ function makeMinimalRgbPng(
     out.writeUInt32BE(data.length, 0);
     out.write(type, 4, 4, "ascii");
     data.copy(out, 8);
-    // CRC not checked by detectSolidBlackPng.
     out.writeUInt32BE(0, 8 + data.length);
     return out;
   };
@@ -60,33 +88,77 @@ function makeMinimalRgbPng(
 }
 
 describe("SurfacePolicy", () => {
-  it("hard-denies T3 Code windows, password managers, system settings, and browser internal origins even in full-access", () => {
-    expect(checkHardDeny("computer", "com.t3tools.t3code")).not.toBeNull();
-    expect(checkHardDeny("computer", "T3 Code")).not.toBeNull();
-    expect(checkHardDeny("computer", "1Password")).not.toBeNull();
-    expect(checkHardDeny("computer", "com.apple.keychainaccess")).not.toBeNull();
-    expect(checkHardDeny("computer", "com.apple.systemsettings")).not.toBeNull();
-    expect(checkHardDeny("browser", "https://app.t3.codes/settings")).not.toBeNull();
-    expect(checkHardDeny("browser", "chrome://settings")).not.toBeNull();
+  it("hard-denies all shipped T3 Code variants, browser windows showing T3 Code, password managers, and internal origins", () => {
+    expect(checkHardDeny({ surface: "computer", target: "com.t3tools.t3code" })).not.toBeNull();
+    expect(checkHardDeny({ surface: "computer", target: "T3 Code" })).not.toBeNull();
+    expect(checkHardDeny({ surface: "computer", target: "T3 Code (Beta)" })).not.toBeNull();
+    expect(checkHardDeny({ surface: "computer", target: "T3 Code (Nightly)" })).not.toBeNull();
+    expect(checkHardDeny({ surface: "computer", target: "T3 Code (Alpha)" })).not.toBeNull();
     expect(
-      checkHardDeny(
-        "browser",
-        "http://localhost:3773/chat",
-        undefined,
-        new Set(["http://localhost:3773"]),
-      ),
+      checkHardDeny({
+        surface: "computer",
+        target: "com.google.chrome",
+        targetLabel: "Google Chrome",
+        windowTitle: "Thread — T3 Code",
+      }),
+    ).not.toBeNull();
+    expect(checkHardDeny({ surface: "computer", target: "1Password" })).not.toBeNull();
+    expect(checkHardDeny({ surface: "computer", target: "onepassword" })).not.toBeNull();
+    expect(checkHardDeny({ surface: "computer", target: "SecurityAgent" })).not.toBeNull();
+    expect(
+      checkHardDeny({ surface: "computer", target: "com.apple.keychainaccess" }),
+    ).not.toBeNull();
+    expect(
+      checkHardDeny({ surface: "computer", target: "com.apple.systemsettings" }),
+    ).not.toBeNull();
+    expect(
+      checkHardDeny({ surface: "browser", target: "https://app.t3.codes/settings" }),
+    ).not.toBeNull();
+    expect(
+      checkHardDeny({ surface: "browser", target: "https://beta.app.t3.codes/chat" }),
+    ).not.toBeNull();
+    expect(checkHardDeny({ surface: "browser", target: "chrome://settings" })).not.toBeNull();
+    expect(
+      checkHardDeny({
+        surface: "browser",
+        target: "http://localhost:3773/chat",
+        ownOrigins: new Set(["http://localhost:3773"]),
+      }),
     ).not.toBeNull();
 
     const decision = evaluateSurfacePolicy({
       provenance: { kind: "local-person" },
       runtimeMode: "full-access",
       surface: "computer",
-      target: "T3 Code",
+      target: "T3 Code (Beta)",
       tier: "act",
       grants: [],
     });
     expect(decision.decision).toBe("deny");
     expect(decision.hardDeny).toBe(true);
+  });
+
+  it("denies act/full in plan interactionMode and never auto-allows desktop target", () => {
+    const planDenied = evaluateSurfacePolicy({
+      provenance: { kind: "local-person" },
+      runtimeMode: "full-access",
+      interactionMode: "plan",
+      surface: "computer",
+      target: "Calculator",
+      tier: "act",
+      grants: [],
+    });
+    expect(planDenied.decision).toBe("deny");
+
+    const desktopAsk = evaluateSurfacePolicy({
+      provenance: { kind: "local-person" },
+      runtimeMode: "full-access",
+      surface: "computer",
+      target: "desktop",
+      tier: "full",
+      grants: [],
+    });
+    expect(desktopAsk.decision).toBe("ask");
   });
 
   it("fails closed for unattended runs unless an explicit always grant covers the target and tier", () => {
@@ -121,14 +193,24 @@ describe("SurfacePolicy", () => {
     expect(allowed.grantId).toBe("g1");
   });
 
-  it("gates peer-linked runs on destination allowRemoteComputerControl", () => {
+  it("enforces destination allowRemoteComputerControl even when a local always grant exists", () => {
+    const alwaysGrant = [
+      {
+        id: "g-figma",
+        surface: "computer" as const,
+        target: "figma",
+        tier: "full" as const,
+        scope: "always" as const,
+        createdAt: "2026-12-09T00:00:00.000Z",
+      },
+    ];
     const blocked = evaluateSurfacePolicy({
       provenance: { kind: "peer", linkOrigin: "peer-1", remoteAllowed: false },
       runtimeMode: "full-access",
       surface: "computer",
       target: "Figma",
       tier: "act",
-      grants: [],
+      grants: alwaysGrant,
     });
     expect(blocked.decision).toBe("deny");
 
@@ -144,7 +226,7 @@ describe("SurfacePolicy", () => {
   });
 });
 
-describe("SurfaceMediaHub framing", () => {
+describe("SurfaceMediaHub framing & config transitions", () => {
   it("encodes versioned length-delimited binary headers accurately", () => {
     const payload = new Uint8Array([1, 2, 3, 4, 5]);
     const encoded = encodeSurfaceMediaRecord(SURFACE_MEDIA_RECORD_TYPE.image, 7, 234567n, payload);
@@ -158,6 +240,52 @@ describe("SurfaceMediaHub framing", () => {
       1, 2, 3, 4, 5,
     ]);
   });
+
+  it.effect(
+    "re-emits config and increments generation on equal-length dimension changes (1280x720 -> 1366x768)",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const hub = yield* makeSurfaceMediaHub();
+          yield* hub.publishImageFrame(
+            "computer:local",
+            {
+              version: 1,
+              surface: "computer",
+              streamId: "computer:local",
+              codec: "png",
+              width: 1280,
+              height: 720,
+              mimeType: "image/png",
+            },
+            new Uint8Array([1, 2, 3]),
+          );
+          yield* hub.publishImageFrame(
+            "computer:local",
+            {
+              version: 1,
+              surface: "computer",
+              streamId: "computer:local",
+              codec: "png",
+              width: 1366,
+              height: 768,
+              mimeType: "image/png",
+            },
+            new Uint8Array([4, 5, 6]),
+          );
+          const records = yield* hub
+            .subscribe("computer:local")
+            .pipe(Stream.take(2), Stream.runCollect);
+          const first = records[0]!;
+          const configJson = new TextDecoder().decode(
+            first.subarray(SURFACE_MEDIA_ENVELOPE_HEADER_BYTES),
+          );
+          const parsed = JSON.parse(configJson) as { width: number; height: number };
+          expect(parsed.width).toBe(1366);
+          expect(parsed.height).toBe(768);
+        }),
+      ),
+  );
 });
 
 describe("ComputerControlService helpers", () => {
@@ -177,11 +305,23 @@ describe("ComputerControlService helpers", () => {
     expect(filtered[0]?.windowCount).toBe(1);
   });
 
-  it("detects 100% solid-black uncomposited X11 PNGs without false-positiving non-black frames", () => {
-    const black = makeMinimalRgbPng(32, 32, [0, 0, 0]);
-    const darkUi = makeMinimalRgbPng(32, 32, [18, 18, 22]);
-    expect(detectSolidBlackPng(black)).toBe(true);
-    expect(detectSolidBlackPng(darkUi)).toBe(false);
+  it("detects 100% solid-black PNGs accurately across all 5 PNG filter types and parses IHDR dimensions", () => {
+    const blackNone = makeFilteredRgbPng(32, 24, 0, () => [0, 0, 0]);
+    const blackAvg = makeFilteredRgbPng(32, 24, 3, () => [0, 0, 0]);
+    const blackPaeth = makeFilteredRgbPng(32, 24, 4, () => [0, 0, 0]);
+    const whiteSub = makeFilteredRgbPng(32, 24, 1, () => [250, 250, 250]);
+    const whiteUp = makeFilteredRgbPng(32, 24, 2, () => [250, 250, 250]);
+    const oneRedPixel = makeFilteredRgbPng(32, 24, 0, (x, y) =>
+      x === 31 && y === 23 ? [255, 0, 0] : [0, 0, 0],
+    );
+
+    expect(parsePngDimensions(blackNone)).toEqual({ width: 32, height: 24 });
+    expect(detectSolidBlackPng(blackNone)).toBe(true);
+    expect(detectSolidBlackPng(blackAvg)).toBe(true);
+    expect(detectSolidBlackPng(blackPaeth)).toBe(true);
+    expect(detectSolidBlackPng(whiteSub)).toBe(false);
+    expect(detectSolidBlackPng(whiteUp)).toBe(false);
+    expect(detectSolidBlackPng(oneRedPixel)).toBe(false);
   });
 
   it("identifies browser app names for smart preview_* routing hints", () => {

@@ -270,9 +270,9 @@ export const make = Effect.fn("CuaDriverInstallation.make")(function* (options: 
       const destination = path.join(installRoot, release.version);
       yield* fs.remove(destination, { recursive: true, force: true });
       yield* fs.rename(unpacked, destination);
-      // Older versions are never in use once this one is published.
+      const stagingName = path.basename(staging);
       for (const name of yield* fs.readDirectory(installRoot)) {
-        if (name !== release.version && !name.startsWith(".install-")) {
+        if (name !== release.version && name !== stagingName) {
           yield* fs.remove(path.join(installRoot, name), { recursive: true, force: true });
         }
       }
@@ -316,6 +316,18 @@ export const make = Effect.fn("CuaDriverInstallation.make")(function* (options: 
                   state: "error",
                   version: release.version,
                   detail: error.message,
+                },
+                true,
+              );
+            }),
+          ),
+          Effect.onInterrupt(() =>
+            Effect.sync(() => {
+              setStatus(
+                {
+                  state: "not-installed",
+                  version: release.version,
+                  totalBytes: release.bytes,
                 },
                 true,
               );

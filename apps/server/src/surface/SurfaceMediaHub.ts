@@ -9,6 +9,7 @@ import {
   type SurfaceMediaRecordType,
   SurfaceMediaStatus,
 } from "@t3tools/contracts";
+import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -17,12 +18,18 @@ import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import * as Socket from "effect/socket/Socket";
 
 import { authenticateMediaRequest } from "../auth/http.ts";
+import * as SessionStore from "../auth/SessionStore.ts";
 import { requestUrl } from "../requestUrl.ts";
 
-const MAX_SUBSCRIBER_QUEUE = 6;
+const MAX_IMAGE_QUEUE = 2;
+const MAX_VIDEO_QUEUE = 8;
+const MAX_INPUT_MESSAGE_BYTES = 16 * 1024;
+const REVOKED_CLOSE_GRACE = "250 millis";
 const TEXT_ENCODER = new TextEncoder();
+const TEXT_DECODER = new TextDecoder();
 const decodeInputEvent = Schema.decodeUnknownSync(Schema.fromJsonString(ComputerInputEvent));
 const encodeMediaConfig = Schema.encodeSync(Schema.fromJsonString(SurfaceMediaConfig));
 const encodeMediaStatus = Schema.encodeSync(Schema.fromJsonString(SurfaceMediaStatus));
@@ -49,22 +56,31 @@ export function encodeSurfaceMediaRecord(
 
 const nowUs = () => BigInt(Math.round(performance.now() * 1000));
 
+interface SubscriberState {
+  readonly queue: Queue.Queue<Uint8Array>;
+  awaitingKeyframe: boolean;
+}
+
 interface StreamSlot {
   generation: number;
+  lastConfigJson: string | null;
   lastConfig: Uint8Array | null;
   lastDescription: Uint8Array | null;
   lastKeyframeOrImage: Uint8Array | null;
+  lastStatusJson: string | null;
   lastStatus: Uint8Array | null;
-  readonly subscribers: Set<Queue.Queue<Uint8Array>>;
+  readonly subscribers: Set<SubscriberState>;
   readonly onSubscriberCountChanged: Set<(count: number) => void>;
   inputHandler: ((event: ComputerInputEvent) => Effect.Effect<void>) | null;
 }
 
 const makeSlot = (): StreamSlot => ({
   generation: 1,
+  lastConfigJson: null,
   lastConfig: null,
   lastDescription: null,
   lastKeyframeOrImage: null,
+  lastStatusJson: null,
   lastStatus: null,
   subscribers: new Set(),
   onSubscriberCountChanged: new Set(),
@@ -126,29 +142,43 @@ export const make = Effect.fn("SurfaceMediaHub.make")(function* () {
     return slot;
   };
 
-  const broadcast = (slot: StreamSlot, packet: Uint8Array, isDelta = false) =>
-    Effect.forEach(
-      Array.from(slot.subscribers),
-      (queue) =>
-        Effect.gen(function* () {
-          const size = yield* Queue.size(queue);
-          if (size >= MAX_SUBSCRIBER_QUEUE) {
-            // Never drop arbitrary H.264 deltas mid-GOP; reset slow subscribers cleanly to latest config/keyframe.
-            if (isDelta) {
-              yield* Queue.clear(queue);
-              if (slot.lastConfig !== null) yield* Queue.offer(queue, slot.lastConfig);
-              if (slot.lastDescription !== null) yield* Queue.offer(queue, slot.lastDescription);
-              if (slot.lastKeyframeOrImage !== null) {
-                yield* Queue.offer(queue, slot.lastKeyframeOrImage);
-              }
+  const broadcast = (
+    slot: StreamSlot,
+    packet: Uint8Array,
+    mode: "control" | "image" | "keyframe" | "delta" = "control",
+  ) =>
+    Effect.suspend(() => {
+      if (slot.subscribers.size === 0) return Effect.void;
+      return Effect.forEach(
+        Array.from(slot.subscribers),
+        (sub) =>
+          Effect.gen(function* () {
+            if (mode === "delta" && sub.awaitingKeyframe) {
               return;
             }
-            yield* Queue.take(queue).pipe(Effect.ignore);
-          }
-          yield* Queue.offer(queue, packet);
-        }),
-      { discard: true },
-    );
+            const size = yield* Queue.size(sub.queue);
+            const limit = mode === "image" ? MAX_IMAGE_QUEUE : MAX_VIDEO_QUEUE;
+            if (size >= limit) {
+              if (mode === "delta") {
+                // Never feed corrupted mid-GOP deltas to a stalled decoder; wait for the next IDR.
+                yield* Queue.clear(sub.queue);
+                sub.awaitingKeyframe = true;
+                return;
+              }
+              yield* Queue.take(sub.queue).pipe(Effect.ignore);
+            }
+            if (mode === "keyframe" && sub.awaitingKeyframe) {
+              sub.awaitingKeyframe = false;
+              if (slot.lastConfig !== null) yield* Queue.offer(sub.queue, slot.lastConfig);
+              if (slot.lastDescription !== null) {
+                yield* Queue.offer(sub.queue, slot.lastDescription);
+              }
+            }
+            yield* Queue.offer(sub.queue, packet);
+          }),
+        { discard: true },
+      );
+    });
 
   const notifySubscribers = (slot: StreamSlot) => {
     const count = slot.subscribers.size;
@@ -175,17 +205,22 @@ export const make = Effect.fn("SurfaceMediaHub.make")(function* () {
   return SurfaceMediaHub.of({
     publishConfig: Effect.fn("SurfaceMediaHub.publishConfig")(function* (streamId, config) {
       const slot = getOrCreateSlot(streamId);
+      const configJson = encodeMediaConfig(config);
+      if (slot.lastConfigJson === configJson && slot.lastConfig !== null) {
+        return slot.generation;
+      }
       slot.generation += 1;
       const packet = encodeSurfaceMediaRecord(
         SURFACE_MEDIA_RECORD_TYPE.config,
         slot.generation,
         nowUs(),
-        TEXT_ENCODER.encode(encodeMediaConfig(config)),
+        TEXT_ENCODER.encode(configJson),
       );
+      slot.lastConfigJson = configJson;
       slot.lastConfig = packet;
       slot.lastDescription = null;
       slot.lastKeyframeOrImage = null;
-      yield* broadcast(slot, packet);
+      yield* broadcast(slot, packet, "control");
       return slot.generation;
     }),
 
@@ -199,7 +234,7 @@ export const make = Effect.fn("SurfaceMediaHub.make")(function* () {
           description,
         );
         slot.lastDescription = packet;
-        yield* broadcast(slot, packet);
+        yield* broadcast(slot, packet, "control");
       },
     ),
 
@@ -215,7 +250,7 @@ export const make = Effect.fn("SurfaceMediaHub.make")(function* () {
         if (keyframe) {
           slot.lastKeyframeOrImage = packet;
         }
-        yield* broadcast(slot, packet, !keyframe);
+        yield* broadcast(slot, packet, keyframe ? "keyframe" : "delta");
       },
     ),
 
@@ -223,22 +258,18 @@ export const make = Effect.fn("SurfaceMediaHub.make")(function* () {
       function* (streamId, config, bytes, timestampUs) {
         const slot = getOrCreateSlot(streamId);
         const configJson = encodeMediaConfig(config);
-        const configBytes = TEXT_ENCODER.encode(configJson);
-        const needsNewConfig =
-          slot.lastConfig === null ||
-          slot.lastConfig.byteLength !==
-            SURFACE_MEDIA_ENVELOPE_HEADER_BYTES + configBytes.byteLength;
-        if (needsNewConfig) {
+        if (slot.lastConfigJson !== configJson || slot.lastConfig === null) {
           slot.generation += 1;
           const configPacket = encodeSurfaceMediaRecord(
             SURFACE_MEDIA_RECORD_TYPE.config,
             slot.generation,
             nowUs(),
-            configBytes,
+            TEXT_ENCODER.encode(configJson),
           );
+          slot.lastConfigJson = configJson;
           slot.lastConfig = configPacket;
           slot.lastDescription = null;
-          yield* broadcast(slot, configPacket);
+          yield* broadcast(slot, configPacket, "control");
         }
         const framePacket = encodeSurfaceMediaRecord(
           SURFACE_MEDIA_RECORD_TYPE.image,
@@ -247,20 +278,25 @@ export const make = Effect.fn("SurfaceMediaHub.make")(function* () {
           bytes,
         );
         slot.lastKeyframeOrImage = framePacket;
-        yield* broadcast(slot, framePacket);
+        yield* broadcast(slot, framePacket, "image");
       },
     ),
 
     publishStatus: Effect.fn("SurfaceMediaHub.publishStatus")(function* (streamId, status) {
       const slot = getOrCreateSlot(streamId);
+      const statusJson = encodeMediaStatus(status);
+      if (slot.lastStatusJson === statusJson && slot.lastStatus !== null) {
+        return;
+      }
       const packet = encodeSurfaceMediaRecord(
         SURFACE_MEDIA_RECORD_TYPE.status,
         slot.generation,
         nowUs(),
-        TEXT_ENCODER.encode(encodeMediaStatus(status)),
+        TEXT_ENCODER.encode(statusJson),
       );
+      slot.lastStatusJson = statusJson;
       slot.lastStatus = packet;
-      yield* broadcast(slot, packet);
+      yield* broadcast(slot, packet, "control");
     }),
 
     endStream: Effect.fn("SurfaceMediaHub.endStream")(function* (streamId, detail) {
@@ -272,11 +308,13 @@ export const make = Effect.fn("SurfaceMediaHub.make")(function* () {
         nowUs(),
         TEXT_ENCODER.encode(encodeMediaEnd({ detail: detail ?? "Stream ended." })),
       );
+      slot.lastConfigJson = null;
       slot.lastConfig = null;
       slot.lastDescription = null;
       slot.lastKeyframeOrImage = null;
+      slot.lastStatusJson = null;
       slot.lastStatus = null;
-      yield* broadcast(slot, packet);
+      yield* broadcast(slot, packet, "control");
       maybeCleanupSlot(streamId, slot);
     }),
 
@@ -319,22 +357,24 @@ export const make = Effect.fn("SurfaceMediaHub.make")(function* () {
     subscribe: (streamId) =>
       Stream.unwrap(
         Effect.gen(function* () {
-          const queue = yield* Queue.bounded<Uint8Array>(MAX_SUBSCRIBER_QUEUE + 4);
+          const queue = yield* Queue.bounded<Uint8Array>(MAX_VIDEO_QUEUE + 4);
           const slot = getOrCreateSlot(streamId);
-          // Seed joining subscriber immediately with current config, codec description, latest keyframe/image, and status.
+          const isH264 = slot.lastDescription !== null;
+          const subscriber: SubscriberState = { queue, awaitingKeyframe: isH264 };
           if (slot.lastConfig !== null) yield* Queue.offer(queue, slot.lastConfig);
           if (slot.lastDescription !== null) yield* Queue.offer(queue, slot.lastDescription);
-          if (slot.lastKeyframeOrImage !== null)
+          if (!isH264 && slot.lastKeyframeOrImage !== null) {
             yield* Queue.offer(queue, slot.lastKeyframeOrImage);
+          }
           if (slot.lastStatus !== null) yield* Queue.offer(queue, slot.lastStatus);
 
-          slot.subscribers.add(queue);
+          slot.subscribers.add(subscriber);
           notifySubscribers(slot);
 
           return Stream.fromQueue(queue).pipe(
             Stream.ensuring(
               Effect.sync(() => {
-                slot.subscribers.delete(queue);
+                slot.subscribers.delete(subscriber);
                 notifySubscribers(slot);
                 maybeCleanupSlot(streamId, slot);
               }).pipe(Effect.andThen(Queue.shutdown(queue))),
@@ -356,7 +396,8 @@ export const surfaceMediaRoutesLayer = HttpRouter.use((router) =>
       "/api/surface-media/stream",
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
-        yield* authenticateMediaRequest(AuthOrchestrationReadScope);
+        const session = yield* authenticateMediaRequest(AuthOrchestrationReadScope);
+        const sessions = yield* SessionStore.SessionStore;
         const url = requestUrl(request);
         const streamId = Option.isSome(url)
           ? url.value.searchParams.get("streamId")?.trim()
@@ -364,14 +405,18 @@ export const surfaceMediaRoutesLayer = HttpRouter.use((router) =>
         if (!streamId) {
           return HttpServerResponse.text("Missing streamId query parameter.", { status: 400 });
         }
-        return HttpServerResponse.stream(hub.subscribe(streamId), {
-          status: 200,
-          contentType: "application/octet-stream",
-          headers: {
-            "cache-control": "no-store, no-transform",
-            "x-content-type-options": "nosniff",
+        const revoked = sessions.awaitInvalidation(session.sessionId).pipe(Effect.ignore);
+        return HttpServerResponse.stream(
+          hub.subscribe(streamId).pipe(Stream.interruptWhen(revoked)),
+          {
+            status: 200,
+            contentType: "application/octet-stream",
+            headers: {
+              "cache-control": "no-store, no-transform",
+              "x-content-type-options": "nosniff",
+            },
           },
-        });
+        );
       }),
     );
 
@@ -380,7 +425,8 @@ export const surfaceMediaRoutesLayer = HttpRouter.use((router) =>
       "/api/surface-media/input",
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
-        yield* authenticateMediaRequest(AuthOrchestrationOperateScope);
+        const session = yield* authenticateMediaRequest(AuthOrchestrationOperateScope);
+        const sessions = yield* SessionStore.SessionStore;
         const url = requestUrl(request);
         const streamId = Option.isSome(url)
           ? url.value.searchParams.get("streamId")?.trim()
@@ -391,12 +437,18 @@ export const surfaceMediaRoutesLayer = HttpRouter.use((router) =>
         if (request.headers.upgrade?.toLowerCase() !== "websocket") {
           return HttpServerResponse.text("Expected WebSocket upgrade.", { status: 426 });
         }
+        const incoming = NodeHttpServerRequest.toIncomingMessage(request);
+        const transport = incoming.socket;
         const socket = yield* request.upgrade;
-        yield* Effect.scoped(
+
+        const receiveLoop = Effect.scoped(
           Effect.gen(function* () {
             const reader = yield* socket.reader;
             const handleChunk = Effect.fnUntraced(function* (chunk: Uint8Array | string) {
-              const raw = typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
+              const byteLen =
+                typeof chunk === "string" ? Buffer.byteLength(chunk) : chunk.byteLength;
+              if (byteLen > MAX_INPUT_MESSAGE_BYTES) return;
+              const raw = typeof chunk === "string" ? chunk : TEXT_DECODER.decode(chunk);
               const event = yield* Effect.try({
                 try: () => decodeInputEvent(raw),
                 catch: () => "invalid" as const,
@@ -411,6 +463,22 @@ export const surfaceMediaRoutesLayer = HttpRouter.use((router) =>
             );
           }),
         ).pipe(Effect.ignore);
+
+        const revocationWatch = sessions.awaitInvalidation(session.sessionId).pipe(
+          Effect.ignore,
+          Effect.andThen(
+            socket.writer.pipe(
+              Effect.flatMap((writer) =>
+                writer.write(new Socket.CloseEvent(4401, "session revoked")),
+              ),
+              Effect.ignore,
+            ),
+          ),
+          Effect.andThen(Effect.sleep(REVOKED_CLOSE_GRACE)),
+          Effect.andThen(Effect.sync(() => transport.destroy())),
+        );
+
+        yield* Effect.raceFirst(receiveLoop, revocationWatch);
         return HttpServerResponse.empty();
       }),
     );

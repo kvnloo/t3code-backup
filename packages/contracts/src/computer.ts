@@ -99,11 +99,6 @@ export const ComputerActionItem = Schema.Union([
     kind: Schema.Literal("wait"),
     ms: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 5000 })),
   }),
-  Schema.Struct({
-    kind: Schema.Literal("focus"),
-    app: Schema.optionalKey(TrimmedNonEmptyString),
-    windowId: Schema.optionalKey(TrimmedNonEmptyString),
-  }),
 ]);
 export type ComputerActionItem = typeof ComputerActionItem.Type;
 
@@ -111,6 +106,7 @@ export const ComputerControlState = Schema.Struct({
   controller: SurfaceControlOwner,
   generation: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   pausedByHandoff: Schema.Boolean,
+  pausedBy: Schema.optionalKey(Schema.Literals(["agent", "user"])),
   handoffReason: Schema.optionalKey(Schema.String),
   activeThreadId: Schema.optionalKey(ThreadId),
   activeApp: Schema.optionalKey(Schema.String),
@@ -153,6 +149,19 @@ export const ComputerEvent = Schema.Union([
   Schema.Struct({
     type: Schema.Literal("controlChanged"),
     control: ComputerControlState,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("hostChanged"),
+    enabled: Schema.Boolean,
+    host: CuaHostStatus,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("approvalsChanged"),
+    pendingApprovals: Schema.Array(ComputerApprovalRequest),
+  }),
+  Schema.Struct({
+    type: Schema.Literal("grantsChanged"),
+    grants: Schema.Array(SurfaceGrant),
   }),
   Schema.Struct({
     type: Schema.Literal("journalEntry"),

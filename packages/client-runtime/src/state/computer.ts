@@ -30,6 +30,12 @@ export function createComputerEnvironmentAtoms<R, E>(
         snapshot = event.snapshot;
       } else if (event?.type === "controlChanged" && snapshot !== null) {
         snapshot = { ...snapshot, control: event.control };
+      } else if (event?.type === "hostChanged" && snapshot !== null) {
+        snapshot = { ...snapshot, enabled: event.enabled, host: event.host };
+      } else if (event?.type === "approvalsChanged" && snapshot !== null) {
+        snapshot = { ...snapshot, pendingApprovals: event.pendingApprovals };
+      } else if (event?.type === "grantsChanged" && snapshot !== null) {
+        snapshot = { ...snapshot, grants: event.grants };
       } else if (event?.type === "journalEntry" && snapshot !== null) {
         snapshot = {
           ...snapshot,

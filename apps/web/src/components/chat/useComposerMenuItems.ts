@@ -35,7 +35,9 @@ import {
   getProviderSlashCommandsForSlashMenu,
 } from "@t3tools/client-runtime/providerSkills";
 import { searchProviderSkills } from "../../providerSkillSearch";
-import { useProjects, useVisibleThreadShells } from "~/state/entities";
+import { useProjects, useServerConfigs, useVisibleThreadShells } from "~/state/entities";
+import { computerEnvironment } from "~/state/computer";
+import { useExternalBrowserSnapshot } from "~/state/externalBrowser";
 import { useEnvironmentIdentities, useEnvironmentMachines } from "~/state/environments";
 import { offersLinkedEnvironmentsAtom } from "~/state/peerLinks";
 import {
@@ -60,6 +62,9 @@ import {
 
 const COMPOSER_PULL_REQUEST_LIST_LIMIT = 99;
 const COMPOSER_PULL_REQUEST_RESULT_LIMIT = 12;
+const COMPOSER_APP_RESULT_LIMIT = 6;
+const KNOWN_BROWSER_APP_RE =
+  /\b(?:google\s*chrome|chromium|arc|brave|microsoft\s*edge|vivaldi|opera|dia|firefox|zen\s*browser|safari)\b/i;
 const EMPTY_PULL_REQUEST_LIST_TARGETS: ReadonlyArray<EnvironmentQueryTarget<PullRequestListInput>> =
   [];
 
@@ -128,6 +133,18 @@ export function useComposerMenuItems({
   const isPathTrigger = composerTriggerKind === "path";
   const environmentThreadShells = useVisibleThreadShells(isPathTrigger);
   const projects = useProjects();
+  const serverConfigs = useServerConfigs();
+  const computerEnabled = serverConfigs.get(environmentId)?.settings.enableCua === true;
+  const computerAppsQuery = useEnvironmentQuery(
+    isPathTrigger && computerEnabled
+      ? computerEnvironment.listApps({ environmentId, input: {} })
+      : null,
+    messages,
+  );
+  const externalBrowserSnapshot = useExternalBrowserSnapshot(
+    isPathTrigger && computerEnabled ? environmentId : null,
+  );
+  const hasPairedExternalBrowser = externalBrowserSnapshot.hosts.length > 0;
   // Mounts older settled threads matching the mention, here and on linked machines, which shells
   // may leave out.
   useThreadSearch(
@@ -213,6 +230,34 @@ export function useComposerMenuItems({
   const items = ((): ComposerCommandItem[] => {
     if (!composerTrigger) return [];
     if (composerTrigger.kind === "path") {
+      const appQuery = composerTrigger.query.trim().toLowerCase();
+      const matchedAppItems =
+        computerEnabled && appQuery.length > 0
+          ? (computerAppsQuery.data ?? [])
+              .filter(
+                (app) =>
+                  app.name.toLowerCase().includes(appQuery) ||
+                  (app.bundleId?.toLowerCase().includes(appQuery) ?? false),
+              )
+              .slice(0, COMPOSER_APP_RESULT_LIMIT)
+              .map((app) => {
+                const isBrowser = KNOWN_BROWSER_APP_RE.test(app.name);
+                return {
+                  id: `app:${app.bundleId ?? app.name}`,
+                  type: "app" as const,
+                  appName: app.name,
+                  ...(app.bundleId !== undefined ? { bundleId: app.bundleId } : {}),
+                  isBrowser,
+                  label: app.name,
+                  description:
+                    isBrowser && hasPairedExternalBrowser
+                      ? gt`Browser · uses preview_*`
+                      : app.running
+                        ? gt`Running desktop app`
+                        : gt`Desktop app`,
+                };
+              })
+          : [];
       return [
         ...matchComposerThreadItems(
           {
@@ -237,6 +282,7 @@ export function useComposerMenuItems({
               messages,
             )
           : []),
+        ...matchedAppItems,
         ...matchComposerModelItems({
           instanceEntries: modelMentions.instanceEntries,
           modelOptionsByInstance: modelMentions.modelOptionsByInstance,

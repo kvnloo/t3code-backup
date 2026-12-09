@@ -29,6 +29,7 @@ export function ComputerCard(props: {
   const m = useMessages();
   const snapshot = useComputerSnapshot(environmentId);
   const canOperate = useAtomValue(computerEnvironment.control.permissionAtom(environmentId));
+  const [busyControl, setBusyControl] = useState(false);
   const [resolvingId, setResolvingId] = useState<string | null>(null);
 
   if (!canOperate || !snapshot?.enabled) return null;
@@ -37,18 +38,25 @@ export function ComputerCard(props: {
     (item) => item.threadId === undefined || item.threadId === threadId,
   );
   const state = snapshot.control;
+  const userHoldsControl = state.controller === "you" || state.pausedByHandoff;
   const activeHere =
-    state.activeThreadId === threadId && (state.controller === "agent" || state.pausedByHandoff);
+    (userHoldsControl &&
+      (state.activeThreadId === undefined || state.activeThreadId === threadId)) ||
+    (state.activeThreadId === threadId && state.controller === "agent");
 
   if (approvals.length === 0 && !activeHere) return null;
 
-  const needsUser = state.pausedByHandoff || approvals.length > 0;
+  const needsUser = userHoldsControl || approvals.length > 0;
 
-  const sendControl = (action: ComputerControlAction) =>
-    void runAtomCommand(appAtomRegistry, computerEnvironment.control, {
+  const sendControl = async (action: ComputerControlAction) => {
+    if (busyControl) return;
+    setBusyControl(true);
+    await runAtomCommand(appAtomRegistry, computerEnvironment.control, {
       environmentId,
       input: { action },
     });
+    setBusyControl(false);
+  };
 
   const decide = async (approval: ComputerApprovalRequest, decision: ComputerApprovalDecision) => {
     if (resolvingId !== null) return;
@@ -71,7 +79,12 @@ export function ComputerCard(props: {
     >
       {approvals.map((approval) => (
         <View key={approval.approvalId} layout={{ gap: 8 }}>
-          <Text fontSize={14} fontWeight="medium" color={theme.foreground} numberOfLines={2}>
+          <Text
+            fontSize={14}
+            fontWeight="medium"
+            color={needsUser ? theme.warningForeground : theme.foreground}
+            numberOfLines={2}
+          >
             {m(msg`Allow computer access to ${{ app: approval.appName }}?`)}
           </Text>
           <Text fontSize={12} color={theme.muted} numberOfLines={2}>
@@ -104,8 +117,17 @@ export function ComputerCard(props: {
 
       {activeHere ? (
         <View layout={{ gap: 8 }}>
-          <Text fontSize={14} fontWeight="medium" color={theme.foreground} numberOfLines={1}>
-            {state.pausedByHandoff ? m(msg`Your turn on desktop`) : m(msg`Agent using computer`)}
+          <Text
+            fontSize={14}
+            fontWeight="medium"
+            color={needsUser ? theme.warningForeground : theme.foreground}
+            numberOfLines={1}
+          >
+            {state.pausedByHandoff
+              ? m(msg`Your turn on desktop`)
+              : state.controller === "you"
+                ? m(msg`You're in control`)
+                : m(msg`Agent using computer`)}
           </Text>
           <Text fontSize={12} color={theme.muted} numberOfLines={2}>
             {state.pausedByHandoff
@@ -113,21 +135,28 @@ export function ComputerCard(props: {
               : (state.activeApp ?? m(msg`Desktop`))}
           </Text>
           <View layout={ROW}>
-            {state.pausedByHandoff || state.controller === "you" ? (
+            {userHoldsControl ? (
               <Button
                 label={m(msg("Hand back"))}
                 compact
                 tone="primary"
-                onPress={() => sendControl("release")}
+                disabled={busyControl}
+                onPress={() => void sendControl("release")}
               />
             ) : (
-              <Button label={m(msg("Take control"))} compact onPress={() => sendControl("take")} />
+              <Button
+                label={m(msg("Take control"))}
+                compact
+                disabled={busyControl}
+                onPress={() => void sendControl("take")}
+              />
             )}
             <Button
               label={m(msg("Stop"))}
               compact
               tone="danger"
-              onPress={() => sendControl("stop")}
+              disabled={busyControl}
+              onPress={() => void sendControl("stop")}
             />
           </View>
         </View>

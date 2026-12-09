@@ -18,6 +18,7 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -220,7 +221,9 @@ export const make = Effect.fn("CuaDriver.make")(function* (
   };
   let current: Attempt | undefined;
   let closed = false;
+  let reinstalling = false;
   let lastFailure: string | undefined;
+  let autoInstallFiber: Fiber.Fiber<void, never> | null = null;
 
   const stop = Effect.fn("CuaDriver.stop")(function* (attempt: Attempt) {
     if (!attempt.host || attempt.stopped) return;
@@ -236,6 +239,12 @@ export const make = Effect.fn("CuaDriver.make")(function* (
     Effect.gen(function* () {
       const previous = current;
       current = undefined;
+      lastFailure = undefined;
+      const pendingInstall = autoInstallFiber;
+      autoInstallFiber = null;
+      if (pendingInstall !== null) {
+        yield* Fiber.interrupt(pendingInstall).pipe(Effect.ignore);
+      }
       if (previous) {
         yield* Deferred.succeed(previous.ready, Option.none());
         yield* stop(previous);
@@ -254,10 +263,25 @@ export const make = Effect.fn("CuaDriver.make")(function* (
     Stream.changes,
     Stream.runForEach((isEnabled) =>
       isEnabled
-        ? (installControls !== undefined
-            ? installControls.ensureInstalled().pipe(Effect.ignore)
-            : Effect.void
-          ).pipe(Effect.andThen(Effect.sync(notifyStatus)), Effect.forkIn(workers), Effect.asVoid)
+        ? Effect.gen(function* () {
+            const fiber = yield* Effect.gen(function* () {
+              if (installControls !== undefined) {
+                yield* installControls.ensureInstalled().pipe(Effect.ignore);
+              }
+              if (yield* enabled) {
+                yield* acquire.pipe(Effect.ignore);
+              }
+              notifyStatus();
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (autoInstallFiber === fiber) autoInstallFiber = null;
+                }),
+              ),
+              Effect.forkIn(workers),
+            );
+            autoInstallFiber = fiber;
+          })
         : revoke,
     ),
     Effect.forkIn(workers, { startImmediately: true }),
@@ -269,8 +293,16 @@ export const make = Effect.fn("CuaDriver.make")(function* (
         Effect.sync(() => {
           attempt.failure = error.message;
         });
-      const host = yield* createHost.pipe(Effect.tapError(rememberFailure));
-      attempt.host = host;
+      // Assign attempt.host uninterruptibly so interrupting right after createHost still stops it.
+      const host = yield* Effect.uninterruptibleMask((restore) =>
+        restore(createHost.pipe(Effect.tapError(rememberFailure))).pipe(
+          Effect.tap((created) =>
+            Effect.sync(() => {
+              attempt.host = created;
+            }),
+          ),
+        ),
+      );
       if (closed || current !== attempt) {
         yield* stop(attempt);
         return;
@@ -300,6 +332,7 @@ export const make = Effect.fn("CuaDriver.make")(function* (
           if (current !== attempt) return;
           current = undefined;
           yield* stop(attempt);
+          notifyStatus();
         }),
       );
     },
@@ -328,7 +361,7 @@ export const make = Effect.fn("CuaDriver.make")(function* (
     const attempt = yield* mutex
       .withPermits(1)(
         Effect.gen(function* () {
-          if (closed || !(yield* enabled)) return undefined;
+          if (closed || reinstalling || !(yield* enabled)) return undefined;
           if (current) return current;
           const next: Attempt = {
             ready: yield* Deferred.make<Option.Option<CuaDriverMcpConfiguration>>(),
@@ -361,11 +394,26 @@ export const make = Effect.fn("CuaDriver.make")(function* (
     status: readStatus,
     ensureInstalled: Effect.fn("CuaDriver.ensureInstalled")(function* (options) {
       if (options?.reinstall === true) {
-        yield* revoke;
+        yield* mutex.withPermits(1)(
+          Effect.gen(function* () {
+            reinstalling = true;
+            const previous = current;
+            current = undefined;
+            lastFailure = undefined;
+            if (previous) {
+              yield* Deferred.succeed(previous.ready, Option.none());
+              yield* stop(previous);
+            }
+            notifyStatus();
+          }),
+        );
       }
-      if (installControls !== undefined) {
-        yield* installControls.ensureInstalled(options);
-      }
+      yield* Effect.ensuring(
+        installControls !== undefined ? installControls.ensureInstalled(options) : Effect.void,
+        Effect.sync(() => {
+          reinstalling = false;
+        }),
+      );
       if (yield* enabled) {
         yield* acquire.pipe(Effect.ignore);
       }

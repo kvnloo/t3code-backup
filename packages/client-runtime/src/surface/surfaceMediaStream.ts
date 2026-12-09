@@ -16,42 +16,41 @@ export interface DecodedSurfaceMediaRecord {
 }
 
 const TEXT_DECODER = new TextDecoder();
+const MAX_RECORD_BYTES = 16 * 1024 * 1024;
+const INITIAL_BUFFER_CAPACITY = 64 * 1024;
 
 /**
  * Stateful incremental parser for T3's versioned binary surface-media framing:
  * `u32be recordLength | u8 recordType | u32be generation | u64be timestampUs | payload`
+ *
+ * Uses a geometrically growing reusable backing buffer so fragmented large frames never
+ * suffer quadratic copying.
  */
 export class SurfaceMediaRecordParser {
-  private buffer = new Uint8Array(0);
+  private buffer = new Uint8Array(INITIAL_BUFFER_CAPACITY);
+  private length = 0;
 
   push(chunk: Uint8Array): ReadonlyArray<DecodedSurfaceMediaRecord> {
     if (chunk.byteLength === 0) return [];
-    const merged = new Uint8Array(this.buffer.byteLength + chunk.byteLength);
-    merged.set(this.buffer, 0);
-    merged.set(chunk, this.buffer.byteLength);
-    this.buffer = merged;
+    this.append(chunk);
 
     const records: DecodedSurfaceMediaRecord[] = [];
+    const view = new DataView(this.buffer.buffer, this.buffer.byteOffset, this.length);
     let offset = 0;
 
-    while (offset + SURFACE_MEDIA_ENVELOPE_HEADER_BYTES <= this.buffer.byteLength) {
-      const view = new DataView(
-        this.buffer.buffer,
-        this.buffer.byteOffset + offset,
-        this.buffer.byteLength - offset,
-      );
-      const recordLength = view.getUint32(0, false);
-      if (recordLength < SURFACE_MEDIA_ENVELOPE_META_BYTES) {
-        // Corrupt framing; reset buffer cleanly.
-        this.buffer = new Uint8Array(0);
+    while (offset + SURFACE_MEDIA_ENVELOPE_HEADER_BYTES <= this.length) {
+      const recordLength = view.getUint32(offset, false);
+      if (recordLength < SURFACE_MEDIA_ENVELOPE_META_BYTES || recordLength > MAX_RECORD_BYTES) {
+        // Corrupt or oversized framing; reset buffer cleanly.
+        this.length = 0;
         return records;
       }
       const totalBytes = 4 + recordLength;
-      if (offset + totalBytes > this.buffer.byteLength) break;
+      if (offset + totalBytes > this.length) break;
 
-      const type = view.getUint8(4) as SurfaceMediaRecordType;
-      const generation = view.getUint32(5, false);
-      const timestampUs = view.getBigUint64(9, false);
+      const type = view.getUint8(offset + 4) as SurfaceMediaRecordType;
+      const generation = view.getUint32(offset + 5, false);
+      const timestampUs = view.getBigUint64(offset + 9, false);
       const payloadLength = recordLength - SURFACE_MEDIA_ENVELOPE_META_BYTES;
       const payloadStart = offset + SURFACE_MEDIA_ENVELOPE_HEADER_BYTES;
       const payload = this.buffer.slice(payloadStart, payloadStart + payloadLength);
@@ -60,9 +59,31 @@ export class SurfaceMediaRecordParser {
     }
 
     if (offset > 0) {
-      this.buffer = this.buffer.slice(offset);
+      const remaining = this.length - offset;
+      if (remaining > 0) {
+        this.buffer.copyWithin(0, offset, this.length);
+      }
+      this.length = remaining;
+      if (remaining === 0 && this.buffer.byteLength > INITIAL_BUFFER_CAPACITY * 4) {
+        this.buffer = new Uint8Array(INITIAL_BUFFER_CAPACITY);
+      }
     }
     return records;
+  }
+
+  private append(chunk: Uint8Array): void {
+    const needed = this.length + chunk.byteLength;
+    if (needed > this.buffer.byteLength) {
+      let nextCapacity = Math.max(INITIAL_BUFFER_CAPACITY, this.buffer.byteLength);
+      while (nextCapacity < needed) {
+        nextCapacity *= 2;
+      }
+      const next = new Uint8Array(nextCapacity);
+      next.set(this.buffer.subarray(0, this.length), 0);
+      this.buffer = next;
+    }
+    this.buffer.set(chunk, this.length);
+    this.length = needed;
   }
 }
 
@@ -71,6 +92,7 @@ export interface SurfaceMediaStreamCallbacks {
   readonly onFrame?: (frame: ImageBitmap | VideoFrame, generation: number) => void;
   readonly onStatus?: (status: SurfaceMediaStatus, generation: number) => void;
   readonly onEnd?: (detail: string) => void;
+  readonly onUnauthorized?: () => void;
   readonly onError?: (error: Error) => void;
 }
 
@@ -84,7 +106,10 @@ const SOFT_DECODE_QUEUE = 8;
 export function connectSurfaceMediaStream(
   url: string,
   callbacks: SurfaceMediaStreamCallbacks,
-  options?: { readonly signal?: AbortSignal | undefined },
+  options?: {
+    readonly signal?: AbortSignal | undefined;
+    readonly credentials?: RequestCredentials | undefined;
+  },
 ): () => void {
   const controller = new AbortController();
   const signal = options?.signal;
@@ -96,6 +121,7 @@ export function connectSurfaceMediaStream(
   let activeGeneration = 0;
   let decoder: VideoDecoder | null = null;
   let decoderConfigured = false;
+  let awaitingKeyframe = true;
   let pendingAvccDescription: Uint8Array | null = null;
 
   const closeDecoder = () => {
@@ -107,6 +133,7 @@ export function connectSurfaceMediaStream(
       }
       decoder = null;
       decoderConfigured = false;
+      awaitingKeyframe = true;
     }
   };
 
@@ -122,6 +149,7 @@ export function connectSurfaceMediaStream(
         callbacks.onFrame?.(frame, activeGeneration);
       },
       error: (err) => {
+        awaitingKeyframe = true;
         callbacks.onError?.(err instanceof Error ? err : new Error(String(err)));
       },
     });
@@ -134,6 +162,7 @@ export function connectSurfaceMediaStream(
     });
     decoder = nextDecoder;
     decoderConfigured = true;
+    awaitingKeyframe = true;
   };
 
   const handleRecord = async (record: DecodedSurfaceMediaRecord) => {
@@ -161,25 +190,28 @@ export function connectSurfaceMediaStream(
       }
       case SURFACE_MEDIA_RECORD_TYPE.keyframe:
       case SURFACE_MEDIA_RECORD_TYPE.delta: {
+        const isKey = record.type === SURFACE_MEDIA_RECORD_TYPE.keyframe;
         if (
           !decoderConfigured ||
           decoder === null ||
           decoder.state !== "configured" ||
           record.generation !== activeGeneration
         ) {
-          if (
-            record.type === SURFACE_MEDIA_RECORD_TYPE.keyframe &&
-            currentConfig !== null &&
-            pendingAvccDescription !== null
-          ) {
+          if (isKey && currentConfig !== null && pendingAvccDescription !== null) {
             configureAvccDecoder(currentConfig, pendingAvccDescription);
           } else {
             return;
           }
         }
-        if (decoder === null || decoder.decodeQueueSize > SOFT_DECODE_QUEUE) return;
+        if (decoder === null) return;
+        if (decoder.decodeQueueSize > SOFT_DECODE_QUEUE) {
+          awaitingKeyframe = true;
+          return;
+        }
+        if (awaitingKeyframe && !isKey) return;
+        if (isKey) awaitingKeyframe = false;
         const chunk = new EncodedVideoChunk({
-          type: record.type === SURFACE_MEDIA_RECORD_TYPE.keyframe ? "key" : "delta",
+          type: isKey ? "key" : "delta",
           timestamp: Number(record.timestampUs),
           data: record.payload,
         });
@@ -190,9 +222,7 @@ export function connectSurfaceMediaStream(
         if (typeof createImageBitmap === "undefined") return;
         const mimeType =
           currentConfig?.mimeType ?? (currentConfig?.codec === "jpeg" ? "image/jpeg" : "image/png");
-        const bytes = new Uint8Array(record.payload.byteLength);
-        bytes.set(record.payload);
-        const blob = new Blob([bytes], { type: mimeType });
+        const blob = new Blob([record.payload as BlobPart], { type: mimeType });
         try {
           const bitmap = await createImageBitmap(blob);
           if (closed) {
@@ -233,9 +263,13 @@ export function connectSurfaceMediaStream(
       // @effect-diagnostics-next-line globalFetch:off -- Browser streaming ReadableStream reader outside Effect runtime.
       const response = await fetch(url, {
         method: "GET",
-        credentials: "include",
+        credentials: options?.credentials ?? "omit",
         signal: controller.signal,
       });
+      if (response.status === 401 || response.status === 403) {
+        callbacks.onUnauthorized?.();
+        return;
+      }
       if (!response.ok || !response.body) {
         throw new Error(`Media stream failed with HTTP ${response.status}.`);
       }
@@ -245,7 +279,20 @@ export function connectSurfaceMediaStream(
         const { done, value } = await reader.read();
         if (done || closed) break;
         if (value) {
-          for (const record of parser.push(value)) {
+          const batch = parser.push(value);
+          // Decode only the newest independent still image if multiple arrived in one chunk.
+          let lastImageIndex = -1;
+          for (let i = batch.length - 1; i >= 0; i--) {
+            if (batch[i]!.type === SURFACE_MEDIA_RECORD_TYPE.image) {
+              lastImageIndex = i;
+              break;
+            }
+          }
+          for (let i = 0; i < batch.length; i++) {
+            const record = batch[i]!;
+            if (record.type === SURFACE_MEDIA_RECORD_TYPE.image && i !== lastImageIndex) {
+              continue;
+            }
             await handleRecord(record);
           }
         }

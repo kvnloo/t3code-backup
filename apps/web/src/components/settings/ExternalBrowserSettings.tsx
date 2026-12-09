@@ -36,6 +36,7 @@ import { ScopedSwitch } from "./ScopedSwitch";
 import { SettingResetButton, SettingsRow } from "./settingsLayout";
 import { useSearchableSetting } from "./settingsSearch";
 import { useScopedSettings, useUpdateScopedSettings } from "./useScopedSettings";
+import { useSettingsScope } from "./SettingsScopeContext";
 
 const LOOPBACK_URL_RE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/i;
 
@@ -130,7 +131,9 @@ export function ExternalBrowserSettings() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
-  const environmentId = usePrimaryEnvironmentId();
+  const scope = useSettingsScope();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const environmentId = scope.environment?.environmentId ?? primaryEnvironmentId;
   const environment = useEnvironment(environmentId);
   const httpBaseUrl = useEnvironmentHttpBaseUrl(environmentId);
   const hasAccessWrite = useEnvironmentScope(environmentId, AuthAccessWriteScope);
@@ -215,7 +218,7 @@ export function ExternalBrowserSettings() {
           });
           copyInstallText(
             result.value.appPath ?? result.value.installDir,
-            gt`Installed ${browserLabel} extension (path copied)`,
+            gt`Installed ${{ browser: browserLabel }} extension (path copied)`,
           );
         } else {
           const failure = squashAtomCommandFailure(result);
@@ -371,7 +374,7 @@ export function ExternalBrowserSettings() {
       input: { sessionId: AuthSessionId.make(host.sessionId) },
     });
     if (result._tag === "Failure") {
-      toastManager.add({ type: "error", title: gt`Could not revoke ${host.label}` });
+      toastManager.add({ type: "error", title: gt`Could not revoke ${{ label: host.label }}` });
     }
   };
 
@@ -392,19 +395,27 @@ export function ExternalBrowserSettings() {
   }> = [
     { family: "chromium", label: gt`Chrome / Chromium` },
     { family: "firefox", label: gt`Firefox / Zen` },
-    { family: "safari", label: gt`Safari` },
+    ...(DETECTED_OS === "macOS" ? [{ family: "safari" as const, label: gt`Safari` }] : []),
   ];
 
   const installTargets = currentBrowserConnected
     ? allTargets.filter((entry) => entry.family !== detectedFamily)
     : allTargets;
+  const directInstallTarget =
+    !isElectron && !currentBrowserConnected && detectedFamily !== "unknown"
+      ? (installTargets.find((entry) => entry.family === detectedFamily) ?? null)
+      : null;
+  const menuInstallTargets =
+    directInstallTarget !== null
+      ? installTargets.filter((entry) => entry.family !== directInstallTarget.family)
+      : installTargets;
 
   const formatHostDescription = (host: ExternalBrowserHostSummary): string => {
     const status =
       host.tabs.length === 1
         ? gt`1 active agent tab`
         : host.tabs.length > 1
-          ? gt`${host.tabs.length} active agent tabs`
+          ? gt`${{ count: host.tabs.length }} active agent tabs`
           : host.paused
             ? gt`Paused`
             : gt`Connected`;
@@ -412,7 +423,7 @@ export function ExternalBrowserSettings() {
     if (labelIncludesBrowser) {
       return status;
     }
-    return gt`${host.browserName} on ${host.os} · ${status}`;
+    return gt`${{ browserName: host.browserName }} on ${{ os: host.os }} · ${{ status }}`;
   };
 
   return (
@@ -456,26 +467,50 @@ export function ExternalBrowserSettings() {
         }
         control={
           <div className="flex flex-wrap items-center gap-2">
-            {installTargets.length > 0 ? (
+            {directInstallTarget !== null ? (
+              <Button
+                size="sm"
+                variant={hasHosts ? "outline" : "default"}
+                disabled={!canPair || busyAction !== null}
+                onClick={() =>
+                  void handleInstallTarget(directInstallTarget.family, DETECTED_BROWSER.name)
+                }
+              >
+                {busyAction === "install" ? (
+                  <Loader2Icon className="size-3.5 animate-spin" />
+                ) : (
+                  <DownloadIcon className="size-3.5" />
+                )}
+                {busyAction === "install"
+                  ? gt`Installing…`
+                  : gt`Install for ${{ browser: DETECTED_BROWSER.name }}`}
+              </Button>
+            ) : null}
+
+            {menuInstallTargets.length > 0 ? (
               <Menu>
                 <MenuTrigger
                   render={
                     <Button
                       size="sm"
-                      variant={hasHosts ? "outline" : "default"}
+                      variant={hasHosts || directInstallTarget !== null ? "outline" : "default"}
                       disabled={!canPair || busyAction !== null}
                     />
                   }
                 >
-                  {busyAction === "install" ? (
+                  {busyAction === "install" && directInstallTarget === null ? (
                     <Loader2Icon className="size-3.5 animate-spin" />
                   ) : (
                     <DownloadIcon className="size-3.5" />
                   )}
-                  {busyAction === "install" ? gt`Installing…` : gt`Install extension`}
+                  {directInstallTarget !== null
+                    ? gt`Other browsers`
+                    : busyAction === "install"
+                      ? gt`Installing…`
+                      : gt`Install extension`}
                 </MenuTrigger>
                 <MenuPopup align="end">
-                  {installTargets.map((entry) => (
+                  {menuInstallTargets.map((entry) => (
                     <MenuItem
                       key={entry.family}
                       onClick={() => void handleInstallTarget(entry.family, entry.label)}

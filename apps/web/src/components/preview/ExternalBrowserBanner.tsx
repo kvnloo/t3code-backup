@@ -1,3 +1,4 @@
+import { connectSurfaceMediaStream } from "@t3tools/client-runtime/surface/surfaceMediaStream";
 import {
   AuthPreviewOperateScope,
   type EnvironmentId,
@@ -7,11 +8,16 @@ import {
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useExternalBrowserMedia, useExternalBrowserSnapshot } from "~/state/externalBrowser";
 import { previewEnvironment } from "~/state/preview";
 import { useEnvironmentScope } from "~/state/session";
+import {
+  buildSurfaceMediaStreamUrl,
+  refreshSurfaceMediaAccess,
+  useSurfaceMediaAccess,
+} from "~/state/surfaceMedia";
 import { useAtomCommand } from "~/state/use-atom-command";
 
 import { Badge } from "../ui/badge";
@@ -20,18 +26,78 @@ import { AgentCursorMark } from "./AgentBrowserCursor";
 
 const SCREENCAST_RENEW_MS = 15_000;
 
+function drawExternalBrowserFrame(
+  canvas: HTMLCanvasElement | null,
+  ctxRef: { current: CanvasRenderingContext2D | null },
+  frame: ImageBitmap | VideoFrame,
+): { readonly width: number; readonly height: number } | null {
+  try {
+    if (!canvas) return null;
+    const width = "displayWidth" in frame ? frame.displayWidth : frame.width;
+    const height = "displayHeight" in frame ? frame.displayHeight : frame.height;
+    if (width <= 0 || height <= 0) return null;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    let ctx = ctxRef.current;
+    if (ctx === null || ctx.canvas !== canvas) {
+      ctx = canvas.getContext("2d");
+      ctxRef.current = ctx;
+    }
+    ctx?.drawImage(frame, 0, 0, width, height);
+    return { width: canvas.clientWidth, height: canvas.clientHeight };
+  } finally {
+    frame.close();
+  }
+}
+
 function ExternalBrowserLiveViewport({
   environmentId,
+  clientId,
   hostLabel,
   tab,
 }: {
   readonly environmentId: EnvironmentId;
+  readonly clientId: string;
   readonly hostLabel: string;
   readonly tab: ExternalBrowserTabSummary;
 }) {
   const gt = useGT();
   const { framesByTabId, pointersByTabId } = useExternalBrowserMedia(environmentId);
+  const mediaAccess = useSurfaceMediaAccess(environmentId, { retry: true });
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
+  const [binaryFrameStreamId, setBinaryFrameStreamId] = useState<string | null>(null);
   const [renderedSize, setRenderedSize] = useState<{ width: number; height: number } | null>(null);
+
+  const streamId = `external-browser:${clientId}:${tab.tabId}`;
+  const hasBinaryFrame = binaryFrameStreamId === streamId;
+
+  // Stream live external browser frames over the dedicated binary `/api/surface-media/stream`
+  // endpoint so continuous screenshots stay off the main `/ws` RPC socket.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronizes the binary surface-media fetch stream with the active external browser tab.
+  useEffect(() => {
+    if (!mediaAccess) return;
+    const streamUrl = buildSurfaceMediaStreamUrl(mediaAccess, streamId);
+    const disconnect = connectSurfaceMediaStream(
+      streamUrl,
+      {
+        onFrame: (frame) => {
+          const size = drawExternalBrowserFrame(canvasRef.current, ctxRef, frame);
+          if (size !== null) {
+            setRenderedSize(size);
+          }
+          setBinaryFrameStreamId(streamId);
+        },
+        onUnauthorized: () => {
+          refreshSurfaceMediaAccess(environmentId);
+        },
+      },
+      { credentials: mediaAccess.credentials ? "include" : "omit" },
+    );
+    return () => {
+      disconnect();
+    };
+  }, [environmentId, mediaAccess, streamId]);
 
   const activeFrame = framesByTabId[tab.tabId];
   const activePointer = pointersByTabId[tab.tabId];
@@ -46,8 +112,14 @@ function ExternalBrowserLiveViewport({
 
   return (
     <div className="relative overflow-hidden rounded-lg border border-border/70 bg-black">
-      {activeFrame ? (
-        <div className="relative mx-auto w-full">
+      <div className="relative mx-auto w-full">
+        <canvas
+          ref={canvasRef}
+          className={
+            hasBinaryFrame ? "block max-h-80 w-full object-contain" : "hidden max-h-80 w-full"
+          }
+        />
+        {!hasBinaryFrame && activeFrame ? (
           <img
             src={`data:image/jpeg;base64,${activeFrame.dataBase64}`}
             alt={tab.title ?? gt`External browser live view`}
@@ -57,26 +129,30 @@ function ExternalBrowserLiveViewport({
               setRenderedSize({ width: target.clientWidth, height: target.clientHeight });
             }}
           />
-          {activePointer && cursorLeft !== null && cursorTop !== null ? (
-            <AgentCursorMark
-              phase={activePointer.phase}
-              sequence={activePointer.sequence}
-              left={cursorLeft}
-              top={cursorTop}
-              controller={tab.paused ? "human" : "agent"}
-            />
-          ) : null}
-        </div>
-      ) : (
+        ) : null}
+        {(hasBinaryFrame || activeFrame) &&
+        activePointer &&
+        cursorLeft !== null &&
+        cursorTop !== null ? (
+          <AgentCursorMark
+            phase={activePointer.phase}
+            sequence={activePointer.sequence}
+            left={cursorLeft}
+            top={cursorTop}
+            controller={tab.paused ? "human" : "agent"}
+          />
+        ) : null}
+      </div>
+      {!hasBinaryFrame && !activeFrame ? (
         <div className="px-4 py-8 text-center text-xs text-muted-foreground">
-          {gt`Waiting for live frame from ${hostLabel}… (Keep the agent window unminimized to stream.)`}
+          {gt`Waiting for live frame from ${{ hostLabel }}… (Keep the agent window unminimized to stream.)`}
         </div>
-      )}
+      ) : null}
       {activePointer?.targetLabel ? (
         <div className="border-t border-border/60 bg-background/85 px-2.5 py-1 text-2xs text-muted-foreground">
           {activePointer.phase === "click"
-            ? gt`Clicked: ${activePointer.targetLabel}`
-            : gt`Looking at: ${activePointer.targetLabel}`}
+            ? gt`Clicked: ${{ target: activePointer.targetLabel }}`
+            : gt`Looking at: ${{ target: activePointer.targetLabel }}`}
         </div>
       ) : null}
     </div>
@@ -328,6 +404,7 @@ export function ExternalBrowserBanner({ threadRef }: { readonly threadRef: Scope
       {liveViewOpen && activeEntry ? (
         <ExternalBrowserLiveViewport
           environmentId={threadRef.environmentId}
+          clientId={activeEntry.host.clientId}
           hostLabel={activeEntry.host.label}
           tab={activeEntry.tab}
         />

@@ -1,4 +1,4 @@
-import { type RuntimeMode, type RunId, type ThreadId } from "@t3tools/contracts";
+import { type RunId, type ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
@@ -9,7 +9,7 @@ import * as ServerSettings from "../../../serverSettings.ts";
 import type { SurfaceProvenance } from "../../../surface/SurfacePolicy.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
-import { ComputerSnapshotToolkit, ComputerStandardToolkit, ComputerToolkit } from "./tools.ts";
+import { ComputerSnapshotToolkit, ComputerStandardToolkit } from "./tools.ts";
 
 const isInteractiveRun = Effect.fn("ComputerToolkit.isInteractiveRun")(
   function* (threadId: ThreadId, runId: RunId) {
@@ -35,8 +35,22 @@ const resolveCallerContext = Effect.fn("ComputerToolkit.resolveCallerContext")(f
   });
 
   if (scope.client !== undefined) {
+    const ceiling = McpInvocationContext.clientModeCeiling(scope.client);
+    if (scope.client.linked === true) {
+      return {
+        runtimeMode: ceiling.runtimeMode,
+        interactionMode: ceiling.interactionMode,
+        maxRuntimeMode,
+        provenance: {
+          kind: "peer",
+          linkOrigin: scope.client.sessionId,
+          remoteAllowed: false,
+        } as SurfaceProvenance,
+      };
+    }
     return {
-      runtimeMode: "approval-required" as RuntimeMode,
+      runtimeMode: ceiling.runtimeMode,
+      interactionMode: ceiling.interactionMode,
       maxRuntimeMode,
       provenance: { kind: "external-client" } as SurfaceProvenance,
     };
@@ -44,7 +58,8 @@ const resolveCallerContext = Effect.fn("ComputerToolkit.resolveCallerContext")(f
 
   if (scope.thread === undefined) {
     return {
-      runtimeMode: "approval-required" as RuntimeMode,
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
       maxRuntimeMode,
       provenance: { kind: "external-client" } as SurfaceProvenance,
     };
@@ -58,7 +73,8 @@ const resolveCallerContext = Effect.fn("ComputerToolkit.resolveCallerContext")(f
   if (shell === null) {
     return {
       threadId: scope.thread.threadId,
-      runtimeMode: "approval-required" as RuntimeMode,
+      runtimeMode: "approval-required" as const,
+      interactionMode: "default" as const,
       maxRuntimeMode,
       provenance: { kind: "external-client" } as SurfaceProvenance,
     };
@@ -84,6 +100,7 @@ const resolveCallerContext = Effect.fn("ComputerToolkit.resolveCallerContext")(f
     threadId: scope.thread.threadId,
     projectId: shell.projectId,
     runtimeMode: shell.runtimeMode,
+    interactionMode: shell.interactionMode,
     maxRuntimeMode,
     provenance,
   };
@@ -106,26 +123,59 @@ const browserRoutingHint = Effect.fn("ComputerToolkit.browserRoutingHint")(funct
 const statusHandler = McpToolAccess.operatesComputer(() =>
   Effect.gen(function* () {
     const computer = yield* ComputerControlService.ComputerControlService;
+    const settingsOption = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
     const externalGateway = yield* Effect.serviceOption(
       ExternalBrowserGateway.ExternalBrowserGateway,
     );
+    const caller = yield* resolveCallerContext();
+    const serverSettings = Option.isSome(settingsOption)
+      ? yield* settingsOption.value.getSettings.pipe(Effect.orElseSucceed(() => null))
+      : null;
+    const remoteBlocked =
+      caller.provenance.kind === "peer" && serverSettings?.allowRemoteComputerControl !== true;
+
     const [state, externalSnapshot] = yield* Effect.all([
       computer.snapshotState,
-      Option.isSome(externalGateway)
-        ? externalGateway.value.snapshot
-        : Effect.succeed({
+      remoteBlocked || Option.isNone(externalGateway)
+        ? Effect.succeed({
             hosts: [] as ReadonlyArray<{ readonly label: string; readonly browserName: string }>,
-          }),
+          })
+        : externalGateway.value.snapshot,
     ]);
     const pairedExternalBrowsers = externalSnapshot.hosts.map(
       (host) => `${host.label} (${host.browserName})`,
     );
+
+    if (remoteBlocked) {
+      return {
+        enabled: state.enabled,
+        host: state.host,
+        control: state.control,
+        windows: [],
+        apps: [],
+        pairedExternalBrowsers: [],
+        hint: "Remote Computer Use is disabled on this machine. Ask the user to enable Remote Computer Use in Settings → Computer.",
+      };
+    }
+
+    const inventory =
+      state.enabled && state.host.running
+        ? yield* computer.appOperation(caller, { action: "list" }).pipe(
+            Effect.orElseSucceed(() => ({
+              ok: true,
+              detail: "",
+              apps: state.apps,
+              windows: state.windows,
+            })),
+          )
+        : { apps: [], windows: [] };
+
     return {
       enabled: state.enabled,
       host: state.host,
       control: state.control,
-      windows: state.windows,
-      apps: state.apps,
+      windows: [...(inventory.windows ?? [])],
+      apps: [...(inventory.apps ?? [])],
       pairedExternalBrowsers,
       ...(!state.enabled
         ? {
@@ -193,7 +243,6 @@ const actHandler = McpToolAccess.operatesComputer(
     readonly windowId?: string | undefined;
     readonly dispatch?: "background" | "foreground" | undefined;
     readonly batchId?: string | undefined;
-    readonly snapshotAfter?: boolean | undefined;
   }) =>
     Effect.gen(function* () {
       const computer = yield* ComputerControlService.ComputerControlService;
@@ -236,10 +285,7 @@ const appHandler = McpToolAccess.operatesComputer(
 );
 
 const handoffHandler = McpToolAccess.operatesComputer(
-  (params: {
-    readonly action: "pause" | "resume" | "status";
-    readonly reason?: string | undefined;
-  }) =>
+  (params: { readonly action: "pause" | "status"; readonly reason?: string | undefined }) =>
     Effect.gen(function* () {
       const computer = yield* ComputerControlService.ComputerControlService;
       const caller = yield* resolveCallerContext();
@@ -256,12 +302,4 @@ export const layerStandard = McpToolAccess.toLayer(ComputerStandardToolkit, {
 
 export const layerSnapshot = McpToolAccess.toLayer(ComputerSnapshotToolkit, {
   computer_snapshot: snapshotHandler,
-});
-
-export const layer = McpToolAccess.toLayer(ComputerToolkit, {
-  computer_status: statusHandler,
-  computer_snapshot: snapshotHandler,
-  computer_act: actHandler,
-  computer_app: appHandler,
-  computer_handoff: handoffHandler,
 });

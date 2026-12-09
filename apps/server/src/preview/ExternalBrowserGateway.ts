@@ -496,24 +496,19 @@ const make = Effect.gen(function* ExternalBrowserGatewayMake() {
   const surfacePolicy = yield* Effect.serviceOption(SurfacePolicy.SurfacePolicyService);
   const resolveOriginApproval: ExternalBrowserGateway["Service"]["resolveOriginApproval"] =
     Effect.fn("ExternalBrowserGateway.resolveOriginApproval")(function* (input) {
-      if (
-        Option.isSome(surfacePolicy) &&
-        (input.decision === "allow-thread" || input.decision === "allow-always")
-      ) {
+      if (input.decision !== "deny") {
         const current = yield* SynchronizedRef.get(stateRef);
         const host = current.hosts.get(input.clientId);
         const approval = host?.pendingApprovals.find(
           (item) => item.approvalId === input.approvalId,
         );
         if (approval !== undefined) {
-          yield* surfacePolicy.value.grant({
-            surface: "browser",
-            target: approval.origin,
-            targetLabel: approval.origin,
-            tier: "act",
-            scope: input.decision === "allow-always" ? "always" : "thread",
-            threadId: approval.threadId,
-          });
+          const denied = Option.isSome(surfacePolicy)
+            ? yield* surfacePolicy.value.checkHardDenyUrl(approval.origin)
+            : SurfacePolicy.checkHardDeny({ surface: "browser", target: approval.origin });
+          if (denied !== null) {
+            return yield* new ExternalBrowserError({ message: denied });
+          }
         }
       }
       yield* sendToHost(input.clientId, {
@@ -567,14 +562,21 @@ const make = Effect.gen(function* ExternalBrowserGatewayMake() {
         message: `External browser host '${input.clientId}' is not connected.`,
       });
     }
-    if (result) yield* Queue.offer(result.outbound, screencastMessage(input, input.enabled));
+    if (result) {
+      yield* Queue.offer(result.outbound, screencastMessage(input, input.enabled));
+      if (!input.enabled && Option.isSome(mediaHub)) {
+        yield* mediaHub.value
+          .endStream(`external-browser:${input.clientId}:${input.tabId}`)
+          .pipe(Effect.ignore);
+      }
+    }
   });
 
   const releaseViewer: ExternalBrowserGateway["Service"]["releaseViewer"] = Effect.fn(
     "ExternalBrowserGateway.releaseViewer",
   )(function* (viewerId) {
     const stopped = yield* SynchronizedRef.modify(stateRef, (current) => {
-      const ended: Array<readonly [ConnectedHost, ExternalBrowserWsServerMessageType]> = [];
+      const ended: Array<readonly [ConnectedHost, ExternalBrowserWsServerMessageType, string]> = [];
       const screencasts = new Map<string, Screencast>();
       for (const [key, cast] of current.screencasts) {
         if (!cast.viewers.has(viewerId)) {
@@ -588,11 +590,22 @@ const make = Effect.gen(function* ExternalBrowserGatewayMake() {
           continue;
         }
         const host = current.hosts.get(cast.clientId);
-        if (host) ended.push([host, screencastMessage(cast, false)]);
+        if (host) {
+          ended.push([
+            host,
+            screencastMessage(cast, false),
+            `external-browser:${cast.clientId}:${cast.tabId}`,
+          ]);
+        }
       }
       return [ended, { ...current, screencasts }] as const;
     });
-    yield* offerAll(stopped);
+    yield* offerAll(stopped.map(([host, msg]) => [host, msg] as const));
+    if (Option.isSome(mediaHub)) {
+      for (const [, , streamId] of stopped) {
+        yield* mediaHub.value.endStream(streamId).pipe(Effect.ignore);
+      }
+    }
   });
 
   /** Re-sends live leases so a reconnected host resumes and a running one keeps capturing. */
@@ -661,7 +674,20 @@ const make = Effect.gen(function* ExternalBrowserGatewayMake() {
               hosts.delete(host.clientId);
               return [true, { ...current, hosts }] as const;
             });
-            if (removed) yield* publishSnapshot;
+            if (removed) {
+              if (Option.isSome(mediaHub)) {
+                yield* Effect.forEach(
+                  host.tabs,
+                  (tab) =>
+                    mediaHub.value.endStream(
+                      `external-browser:${host.clientId}:${tab.tabId}`,
+                      "Browser host disconnected.",
+                    ),
+                  { discard: true },
+                );
+              }
+              yield* publishSnapshot;
+            }
           }),
         );
 

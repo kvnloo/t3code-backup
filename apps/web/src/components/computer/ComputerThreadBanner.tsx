@@ -43,9 +43,11 @@ export function ComputerThreadBanner({
     (item) => item.threadId === undefined || item.threadId === threadId,
   );
   const control = snapshot.control;
+  const userHoldsControl = control.controller === "you" || control.pausedByHandoff;
   const activeHere =
-    control.activeThreadId === threadId &&
-    (control.controller === "agent" || control.pausedByHandoff);
+    (userHoldsControl &&
+      (control.activeThreadId === undefined || control.activeThreadId === threadId)) ||
+    (control.activeThreadId === threadId && control.controller === "agent");
 
   if (approvals.length === 0 && !activeHere) return null;
 
@@ -88,7 +90,7 @@ export function ComputerThreadBanner({
             <MonitorIcon className="size-3.5 shrink-0 text-warning" />
             <div className="min-w-0 text-xs">
               <span className="font-medium text-foreground">
-                {gt`Allow computer access to ${approval.appName}?`}
+                {gt`Allow computer access to ${{ app: approval.appName }}?`}
               </span>{" "}
               <span className="text-muted-foreground">{approval.actionSummary}</span>
             </div>
@@ -114,6 +116,7 @@ export function ComputerThreadBanner({
             <Button
               size="xs"
               variant="ghost"
+              aria-label={gt`Deny`}
               disabled={!canOperate || busyApprovalId !== null}
               onClick={() => void handleApproval(approval.approvalId, "deny")}
             >
@@ -126,8 +129,12 @@ export function ComputerThreadBanner({
       {activeHere ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <Badge size="sm" variant={control.pausedByHandoff ? "warning" : "info"}>
-              {control.pausedByHandoff ? gt`Your turn` : gt`Using computer`}
+            <Badge size="sm" variant={userHoldsControl ? "warning" : "info"}>
+              {control.pausedByHandoff
+                ? gt`Your turn`
+                : control.controller === "you"
+                  ? gt`You're in control`
+                  : gt`Using computer`}
             </Badge>
             <span className="truncate text-xs text-muted-foreground">
               {control.pausedByHandoff
@@ -142,7 +149,7 @@ export function ComputerThreadBanner({
                 <span>{gt`Watch`}</span>
               </Button>
             ) : null}
-            {control.pausedByHandoff ? (
+            {userHoldsControl ? (
               <Button
                 size="xs"
                 variant="outline"

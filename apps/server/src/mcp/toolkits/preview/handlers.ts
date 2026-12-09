@@ -38,6 +38,7 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as PreviewAutomationBroker from "../../PreviewAutomationBroker.ts";
+import * as SurfacePolicy from "../../../surface/SurfacePolicy.ts";
 import { PreviewSnapshotToolkit, PreviewStandardToolkit, PreviewToolkit } from "./tools.ts";
 
 const isLoopbackHostname = (hostname: string): boolean => {
@@ -271,6 +272,29 @@ const invoke = Effect.fn("PreviewToolkit.invoke")(function* <A>(
           ? `Thread is bound to ${offlineBoundClientId}, which is offline. Reconnect the browser extension or unbind in the Browser panel.`
           : `Browser host ${browserHostId} is not connected. Pick one from preview_status.externalHosts.`,
     });
+  }
+  if (
+    effectiveTargetingExternal &&
+    (operation === "open" || operation === "navigate") &&
+    typeof input === "object" &&
+    input !== null &&
+    "url" in input &&
+    typeof (input as { url?: unknown }).url === "string"
+  ) {
+    const targetUrl = (input as { url: string }).url;
+    const surfacePolicy = yield* Effect.serviceOption(SurfacePolicy.SurfacePolicyService);
+    const hardDenyReason = Option.isSome(surfacePolicy)
+      ? yield* surfacePolicy.value.checkHardDenyUrl(targetUrl)
+      : SurfacePolicy.checkHardDeny({
+          surface: "browser",
+          target: targetUrl,
+        });
+    if (hardDenyReason !== null) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: hardDenyReason,
+      });
+    }
   }
   if (
     effectiveTargetingExternal &&

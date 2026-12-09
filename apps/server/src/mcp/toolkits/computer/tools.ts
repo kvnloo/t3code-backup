@@ -96,7 +96,7 @@ const ComputerStatusTool = Tool.make("computer_status", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.computerToolsEnabled);
 
 export const ComputerSnapshotTool = Tool.make("computer_snapshot", {
   description:
@@ -104,7 +104,9 @@ export const ComputerSnapshotTool = Tool.make("computer_snapshot", {
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     app: Schema.optional(
-      Schema.String.annotate({ description: "App name or bundle ID to inspect." }),
+      Schema.String.annotate({
+        description: "App name, bundle ID, or 'desktop' for primary display.",
+      }),
     ),
     windowId: Schema.optional(
       Schema.String.annotate({ description: "Specific window ID from computer_status." }),
@@ -126,19 +128,20 @@ export const ComputerSnapshotTool = Tool.make("computer_snapshot", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.computerToolsEnabled);
 
 const ComputerActTool = Tool.make("computer_act", {
   description:
-    "Run 1-12 batched actions (click, type, key, scroll, drag, move, wait, focus) against a native app window or desktop. Prefer refs from computer_snapshot; halts on first error. Use preview_* for browsers.",
+    "Run 1-12 batched actions (click, type, key, scroll, drag, move, wait) against a native app window or desktop. Prefer refs from computer_snapshot; halts on first error. Use computer_app to launch/focus apps and preview_* for browsers.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     actions: Schema.Array(ComputerActionItem),
-    app: Schema.optional(Schema.String.annotate({ description: "Target app name or bundle ID." })),
+    app: Schema.optional(
+      Schema.String.annotate({ description: "Target app name, bundle ID, or 'desktop'." }),
+    ),
     windowId: Schema.optional(Schema.String.annotate({ description: "Target window ID." })),
     dispatch: Schema.optional(Schema.Literals(["background", "foreground"])),
     batchId: Schema.optional(Schema.String.annotate({ description: "Optional idempotency key." })),
-    snapshotAfter: Schema.optional(Schema.Boolean),
   }),
   success: ComputerActToolResult,
   failure: ComputerToolFailure,
@@ -149,7 +152,7 @@ const ComputerActTool = Tool.make("computer_act", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.computerToolsEnabled);
 
 const ComputerAppTool = Tool.make("computer_app", {
   description:
@@ -169,14 +172,14 @@ const ComputerAppTool = Tool.make("computer_app", {
   .annotate(Tool.Destructive, true)
   .annotate(Tool.Idempotent, false)
   .annotate(Tool.OpenWorld, true)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.computerToolsEnabled);
 
 const ComputerHandoffTool = Tool.make("computer_handoff", {
   description:
-    "Pause computer control and hand the screen to the user (e.g. sign-in, 2FA, CAPTCHA), check status, or resume.",
+    "Pause computer control and hand the screen to the user (e.g. sign-in, 2FA, CAPTCHA), or check control status. Only the user can resume control.",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
-    action: Schema.Literals(["pause", "resume", "status"]),
+    action: Schema.Literals(["pause", "status"]),
     reason: Schema.optional(
       Schema.String.annotate({ description: "Why you are handing control to the user." }),
     ),
@@ -190,7 +193,7 @@ const ComputerHandoffTool = Tool.make("computer_handoff", {
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true)
   .annotate(Tool.OpenWorld, false)
-  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.computerToolsEnabled);
 
 export const ComputerStandardToolkit = Toolkit.make(
   ComputerStatusTool,
@@ -200,11 +203,3 @@ export const ComputerStandardToolkit = Toolkit.make(
 );
 
 export const ComputerSnapshotToolkit = Toolkit.make(ComputerSnapshotTool);
-
-export const ComputerToolkit = Toolkit.make(
-  ComputerStatusTool,
-  ComputerSnapshotTool,
-  ComputerActTool,
-  ComputerAppTool,
-  ComputerHandoffTool,
-);

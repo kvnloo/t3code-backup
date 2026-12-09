@@ -5,8 +5,9 @@ import {
   type SurfaceKind,
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
-import { useGT } from "gt-react";
+import { msg, useGT, useMessages, type Msg } from "gt-react";
 import {
+  AlertCircleIcon,
   CheckCircle2Icon,
   GlobeIcon,
   Loader2Icon,
@@ -14,7 +15,6 @@ import {
   ShieldCheckIcon,
   SmartphoneIcon,
   Trash2Icon,
-  AlertCircleIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
@@ -154,6 +154,7 @@ export function SurfaceRoutingStrip({ active }: { readonly active: SurfaceKind }
           <Link
             key={item.surface}
             to={item.to}
+            replace
             className={cn(
               "flex items-center gap-2.5 rounded-xl border px-3 py-2.5 text-left transition-colors",
               isCurrent
@@ -173,16 +174,16 @@ export function SurfaceRoutingStrip({ active }: { readonly active: SurfaceKind }
   );
 }
 
-const TIER_LABELS: Readonly<Record<SurfaceGrant["tier"], string>> = {
-  view: "View",
-  act: "Act",
-  full: "Full",
+const TIER_LABELS: Readonly<Record<SurfaceGrant["tier"], string | Msg>> = {
+  view: msg("View"),
+  act: msg("Act"),
+  full: msg("Full"),
 };
 
-const SCOPE_LABELS: Readonly<Record<SurfaceGrant["scope"], string>> = {
-  always: "Always",
-  project: "Project",
-  thread: "Thread",
+const SCOPE_LABELS: Readonly<Record<SurfaceGrant["scope"], string | Msg>> = {
+  always: msg("Always"),
+  project: msg("Project"),
+  thread: msg("Thread"),
 };
 
 export function SurfaceGrantsSection({
@@ -201,6 +202,7 @@ export function SurfaceGrantsSection({
   readonly emptyMessage: string;
 }) {
   const gt = useGT();
+  const messages = useMessages();
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const revokeGrant = useAtomCommand(computerEnvironment.revokeGrant, { reportFailure: false });
   const [revokingId, setRevokingId] = useState<string | null>(null);
@@ -240,10 +242,10 @@ export function SurfaceGrantsSection({
             control={
               <div className="flex items-center gap-1.5">
                 <Badge variant="outline" size="sm">
-                  {TIER_LABELS[grant.tier]}
+                  {messages(TIER_LABELS[grant.tier])}
                 </Badge>
                 <Badge variant="secondary" size="sm">
-                  {SCOPE_LABELS[grant.scope]}
+                  {messages(SCOPE_LABELS[grant.scope])}
                 </Badge>
                 <Button
                   size="xs"

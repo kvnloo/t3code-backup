@@ -297,7 +297,10 @@ export function RightPanelSurfaceContent(props: {
     case "computer":
       return (
         <Suspense fallback={null}>
-          <ComputerPanel environmentId={props.environmentId} visible={visible} />
+          <ComputerPanel
+            environmentId={props.environmentId}
+            visible={visible && props.activeSurfaceId === surface.id}
+          />
         </Suspense>
       );
     case "device":

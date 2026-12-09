@@ -1,5 +1,6 @@
 import {
   type ProjectId,
+  type ProviderInteractionMode,
   type RuntimeMode,
   type SurfaceAccessTier,
   SurfaceGrant,
@@ -18,6 +19,7 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import * as ServerConfig from "../config.ts";
 
@@ -31,10 +33,12 @@ export type SurfaceProvenance =
 export interface SurfacePolicyInput {
   readonly provenance: SurfaceProvenance;
   readonly runtimeMode: RuntimeMode;
+  readonly interactionMode?: ProviderInteractionMode | undefined;
   readonly maxRuntimeMode?: RuntimeMode | undefined;
   readonly surface: SurfaceKind;
   readonly target: string;
   readonly targetLabel?: string | undefined;
+  readonly windowTitle?: string | undefined;
   readonly tier: SurfaceAccessTier;
   readonly threadId?: ThreadId | undefined;
   readonly projectId?: ProjectId | undefined;
@@ -51,17 +55,17 @@ const TIER_RANK: Readonly<Record<SurfaceAccessTier, number>> = {
 const HARD_DENY_APP_PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly label: string }> =
   [
     {
-      pattern: /^(?:com\.t3tools\.t3code(?:\..+)?|t3[\s-]?code(?:\s+\(dev\))?)$/i,
+      pattern: /(?:com\.t3tools\.t3code|\bt3[\s-]?code\b)/i,
       label: "T3 Code cannot drive its own window (prevents self-approval loops).",
     },
     {
       pattern:
-        /(?:1password|bitwarden|keychain\s*access|com\.apple\.keychainaccess|keepass|dashlane|lastpass|proton\s*pass|gnome-keyring|seahorse)/i,
+        /(?:1password|onepassword|bitwarden|keychain\s*access|com\.apple\.keychainaccess|securityagent|keepass|dashlane|lastpass|proton\s*pass|gnome-keyring|kwallet|seahorse)/i,
       label: "Password managers and system keychains are always protected.",
     },
     {
       pattern:
-        /(?:com\.apple\.systempreferences|com\.apple\.systemsettings|system\s+settings|system\s+preferences|loginwindow|screensaverengine|lockapp|consent\.exe|credentialuibroker|polkit|gcr-prompter|gnome-screensaver)/i,
+        /(?:com\.apple\.systempreferences|com\.apple\.systemsettings|system\s+settings|system\s+preferences|windows\s+security|loginwindow|screensaverengine|lockapp|consent\.exe|credentialuibroker|polkit|pkexec|gcr-prompter|gnome-screensaver)/i,
       label: "System security, lock screens, and privacy settings cannot be controlled by agents.",
     },
   ];
@@ -79,9 +83,7 @@ const HARD_DENY_BROWSER_PREFIXES = [
   "safari-web-extension://",
 ];
 
-const HARD_DENY_BROWSER_HOSTS = new Set(["app.t3.codes"]);
-
-export const normalizeSurfaceTarget = (surface: SurfaceKind, raw: string): string => {
+const normalizeSurfaceTarget = (surface: SurfaceKind, raw: string): string => {
   const trimmed = raw.trim();
   if (surface === "browser") {
     try {
@@ -97,12 +99,21 @@ export const normalizeSurfaceTarget = (surface: SurfaceKind, raw: string): strin
   return trimmed.toLowerCase();
 };
 
-export const checkHardDeny = (
-  surface: SurfaceKind,
-  rawTarget: string,
-  targetLabel?: string,
-  ownOrigins?: ReadonlySet<string>,
-): string | null => {
+const isProtectedBrowserHost = (hostname: string): boolean => {
+  const lower = hostname.toLowerCase();
+  return lower === "app.t3.codes" || lower.endsWith(".app.t3.codes");
+};
+
+export interface HardDenyInput {
+  readonly surface: SurfaceKind;
+  readonly target: string;
+  readonly targetLabel?: string | undefined;
+  readonly ownOrigins?: ReadonlySet<string> | undefined;
+  readonly windowTitle?: string | undefined;
+}
+
+export const checkHardDeny = (input: HardDenyInput): string | null => {
+  const { surface, target: rawTarget, targetLabel, ownOrigins, windowTitle } = input;
   const normalized = normalizeSurfaceTarget(surface, rawTarget);
   if (surface === "browser") {
     for (const prefix of HARD_DENY_BROWSER_PREFIXES) {
@@ -112,21 +123,23 @@ export const checkHardDeny = (
     }
     try {
       const parsed = new URL(normalized);
-      if (HARD_DENY_BROWSER_HOSTS.has(parsed.hostname.toLowerCase())) {
+      if (isProtectedBrowserHost(parsed.hostname)) {
         return "T3 Code web origins are always protected to prevent self-approval loops.";
       }
       if (ownOrigins?.has(parsed.origin.toLowerCase())) {
         return "This T3 Code server origin is always protected to prevent self-approval loops.";
       }
     } catch {
-      // Non-URL origin string; keep checking label below.
+      // Non-URL origin string; keep checking below.
     }
     return null;
   }
 
-  const candidates = [rawTarget.trim(), targetLabel?.trim() ?? ""].filter(
-    (value) => value.length > 0,
-  );
+  const candidates = [
+    rawTarget.trim(),
+    targetLabel?.trim() ?? "",
+    windowTitle?.trim() ?? "",
+  ].filter((value) => value.length > 0);
   for (const candidate of candidates) {
     for (const rule of HARD_DENY_APP_PATTERNS) {
       if (rule.pattern.test(candidate)) {
@@ -158,9 +171,30 @@ const grantMatches = (
 
 /** Pure destination-evaluated access policy shared across Browser, Computer, and Device surfaces. */
 export const evaluateSurfacePolicy = (input: SurfacePolicyInput): SurfacePolicyDecision => {
-  const hardDeny = checkHardDeny(input.surface, input.target, input.targetLabel, input.ownOrigins);
+  const hardDeny = checkHardDeny({
+    surface: input.surface,
+    target: input.target,
+    targetLabel: input.targetLabel,
+    ownOrigins: input.ownOrigins,
+    windowTitle: input.windowTitle,
+  });
   if (hardDeny !== null) {
     return { decision: "deny", reason: hardDeny, hardDeny: true };
+  }
+
+  if (input.interactionMode === "plan" && input.tier !== "view") {
+    return {
+      decision: "deny",
+      reason: "Plan mode is read-only and cannot perform interactive desktop or browser actions.",
+    };
+  }
+
+  // Destination remote kill switch MUST run before standing grants.
+  if (input.provenance.kind === "peer" && !input.provenance.remoteAllowed) {
+    return {
+      decision: "deny",
+      reason: "Remote computer control from linked environments is disabled on this machine.",
+    };
   }
 
   const standingGrant = input.grants.find(
@@ -186,13 +220,6 @@ export const evaluateSurfacePolicy = (input: SurfacePolicyInput): SurfacePolicyD
     };
   }
 
-  if (input.provenance.kind === "peer" && !input.provenance.remoteAllowed) {
-    return {
-      decision: "deny",
-      reason: "Remote computer control from linked environments is disabled on this machine.",
-    };
-  }
-
   const scopedGrant = input.grants.find((grant) => grantMatches(grant, input));
   if (scopedGrant !== undefined) {
     return {
@@ -202,9 +229,12 @@ export const evaluateSurfacePolicy = (input: SurfacePolicyInput): SurfacePolicyD
     };
   }
 
+  const isDesktopTarget =
+    input.surface === "computer" && normalizeSurfaceTarget("computer", input.target) === "desktop";
   const fullAccessPermitted =
     input.maxRuntimeMode === undefined || input.maxRuntimeMode === "full-access";
   if (
+    !isDesktopTarget &&
     input.provenance.kind === "local-person" &&
     input.runtimeMode === "full-access" &&
     fullAccessPermitted &&
@@ -238,6 +268,7 @@ export class SurfacePolicyService extends Context.Service<
     readonly evaluate: (
       input: Omit<SurfacePolicyInput, "grants" | "ownOrigins">,
     ) => Effect.Effect<SurfacePolicyDecision>;
+    readonly checkHardDenyUrl: (url: string) => Effect.Effect<string | null>;
     readonly grant: (input: {
       readonly surface: SurfaceKind;
       readonly target: string;
@@ -249,6 +280,9 @@ export class SurfacePolicyService extends Context.Service<
     }) => Effect.Effect<SurfaceGrant>;
     readonly revoke: (grantId: string) => Effect.Effect<boolean>;
     readonly listGrants: Effect.Effect<ReadonlyArray<SurfaceGrant>>;
+    readonly onGrantsChange: (
+      listener: (grants: ReadonlyArray<SurfaceGrant>) => void,
+    ) => () => void;
     readonly recordJournal: (
       entry: Omit<SurfaceJournalEntry, "id" | "timestamp">,
     ) => Effect.Effect<SurfaceJournalEntry>;
@@ -261,13 +295,14 @@ export class SurfacePolicyService extends Context.Service<
   }
 >()("t3/surface/SurfacePolicy/SurfacePolicyService") {}
 
-export const make = Effect.fn("SurfacePolicyService.make")(function* (options: {
+const make = Effect.fn("SurfacePolicyService.make")(function* (options: {
   readonly baseDir: string;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const random = yield* SecureRandom.SecureRandom;
   const grantsPath = path.join(options.baseDir, "surface-grants.json");
+  const persistMutex = yield* Semaphore.make(1);
 
   const initialGrants = yield* fs.readFileString(grantsPath).pipe(
     Effect.flatMap((raw) =>
@@ -282,16 +317,32 @@ export const make = Effect.fn("SurfacePolicyService.make")(function* (options: {
   const grantsRef = yield* Ref.make<ReadonlyArray<SurfaceGrant>>(initialGrants);
   const journalRef = yield* Ref.make<ReadonlyArray<SurfaceJournalEntry>>([]);
   const ownOriginsRef = yield* Ref.make<ReadonlySet<string>>(new Set());
+  const grantListeners = new Set<(grants: ReadonlyArray<SurfaceGrant>) => void>();
+
+  const notifyGrants = (grants: ReadonlyArray<SurfaceGrant>) => {
+    for (const listener of grantListeners) {
+      try {
+        listener(grants);
+      } catch {
+        // Best-effort grant change listeners.
+      }
+    }
+  };
 
   const persistAlwaysGrants = Effect.fn("SurfacePolicyService.persistAlwaysGrants")(
-    function* (grants: ReadonlyArray<SurfaceGrant>) {
-      const alwaysGrants = grants.filter((grant) => grant.scope === "always");
-      const content = encodePersistedGrants({ version: 1, grants: alwaysGrants });
-      const tmpSuffix = yield* random.uuidV4();
-      const tmpPath = `${grantsPath}.${tmpSuffix}.tmp`;
-      yield* fs.makeDirectory(options.baseDir, { recursive: true });
-      yield* fs.writeFileString(tmpPath, content);
-      yield* fs.rename(tmpPath, grantsPath);
+    function* () {
+      yield* persistMutex.withPermits(1)(
+        Effect.gen(function* () {
+          const current = yield* Ref.get(grantsRef);
+          const alwaysGrants = current.filter((grant) => grant.scope === "always");
+          const content = encodePersistedGrants({ version: 1, grants: alwaysGrants });
+          const tmpSuffix = yield* random.uuidV4();
+          const tmpPath = `${grantsPath}.${tmpSuffix}.tmp`;
+          yield* fs.makeDirectory(options.baseDir, { recursive: true });
+          yield* fs.writeFileString(tmpPath, content);
+          yield* fs.rename(tmpPath, grantsPath);
+        }),
+      );
     },
     Effect.catch((cause) =>
       Effect.logWarning("Failed to persist surface grants.", { cause: String(cause) }),
@@ -303,6 +354,10 @@ export const make = Effect.fn("SurfacePolicyService.make")(function* (options: {
       const grants = yield* Ref.get(grantsRef);
       const ownOrigins = yield* Ref.get(ownOriginsRef);
       return evaluateSurfacePolicy({ ...input, grants, ownOrigins });
+    }),
+    checkHardDenyUrl: Effect.fn("SurfacePolicyService.checkHardDenyUrl")(function* (url) {
+      const ownOrigins = yield* Ref.get(ownOriginsRef);
+      return checkHardDeny({ surface: "browser", target: url, ownOrigins });
     }),
     grant: Effect.fn("SurfacePolicyService.grant")(function* (input) {
       const normalized = normalizeSurfaceTarget(input.surface, input.target);
@@ -333,27 +388,47 @@ export const make = Effect.fn("SurfacePolicyService.make")(function* (options: {
         return [...filtered, entry];
       });
       if (entry.scope === "always") {
-        yield* persistAlwaysGrants(updated);
+        yield* persistAlwaysGrants();
       }
+      notifyGrants(updated);
       return entry;
     }),
     revoke: Effect.fn("SurfacePolicyService.revoke")(function* (grantId) {
-      let removed = false;
-      let removedAlways = false;
-      const updated = yield* Ref.updateAndGet(grantsRef, (current) =>
-        current.filter((grant) => {
-          if (grant.id !== grantId) return true;
-          removed = true;
-          if (grant.scope === "always") removedAlways = true;
-          return false;
-        }),
+      const outcome = yield* Ref.modify(
+        grantsRef,
+        (
+          current,
+        ): readonly [
+          {
+            readonly removed: boolean;
+            readonly removedAlways: boolean;
+            readonly updated: ReadonlyArray<SurfaceGrant>;
+          },
+          ReadonlyArray<SurfaceGrant>,
+        ] => {
+          const target = current.find((grant) => grant.id === grantId);
+          if (target === undefined) {
+            return [{ removed: false, removedAlways: false, updated: current }, current];
+          }
+          const updated = current.filter((grant) => grant.id !== grantId);
+          return [{ removed: true, removedAlways: target.scope === "always", updated }, updated];
+        },
       );
-      if (removedAlways) {
-        yield* persistAlwaysGrants(updated);
+      if (outcome.removedAlways) {
+        yield* persistAlwaysGrants();
       }
-      return removed;
+      if (outcome.removed) {
+        notifyGrants(outcome.updated);
+      }
+      return outcome.removed;
     }),
     listGrants: Ref.get(grantsRef),
+    onGrantsChange: (listener) => {
+      grantListeners.add(listener);
+      return () => {
+        grantListeners.delete(listener);
+      };
+    },
     recordJournal: Effect.fn("SurfacePolicyService.recordJournal")(function* (entry) {
       const id = yield* random.uuidV4();
       const now = yield* DateTime.now;
@@ -378,9 +453,12 @@ export const make = Effect.fn("SurfacePolicyService.make")(function* (options: {
       return filtered.slice(0, options?.limit ?? 40);
     }),
     registerOwnOrigin: Effect.fn("SurfacePolicyService.registerOwnOrigin")(function* (origin) {
+      const trimmed = origin.trim().toLowerCase();
+      if (trimmed.length === 0) return;
       yield* Ref.update(ownOriginsRef, (current) => {
+        if (current.has(trimmed)) return current;
         const next = new Set(current);
-        next.add(origin.trim().toLowerCase());
+        next.add(trimmed);
         return next;
       });
     }),
@@ -391,6 +469,14 @@ export const layer = Layer.effect(
   SurfacePolicyService,
   Effect.gen(function* () {
     const config = yield* ServerConfig.ServerConfig;
-    return yield* make({ baseDir: config.baseDir });
+    const service = yield* make({ baseDir: config.baseDir });
+    const host = config.host?.trim();
+    const port = config.port;
+    yield* service.registerOwnOrigin(`http://localhost:${port}`);
+    yield* service.registerOwnOrigin(`http://127.0.0.1:${port}`);
+    if (host && host !== "0.0.0.0" && host !== "::") {
+      yield* service.registerOwnOrigin(`http://${host}:${port}`);
+    }
+    return service;
   }),
 );

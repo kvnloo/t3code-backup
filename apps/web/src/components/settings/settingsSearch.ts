@@ -1268,6 +1268,7 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Enable Computer Use"),
     to: "/settings/computer",
     targetId: "computer-enable",
+    scope: "environment",
     searchTerms: [msg("computer use cua desktop native apps automatic install driver")],
   },
   {
@@ -1275,6 +1276,7 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("Allow linked environments"),
     to: "/settings/computer",
     targetId: "computer-remote-control",
+    scope: "environment",
     searchTerms: [msg("remote computer control peer link tailscale t3 connect")],
   },
   {
@@ -1282,6 +1284,9 @@ const SETTINGS_SEARCH_ITEMS = [
     title: msg("macOS permissions"),
     to: "/settings/computer",
     targetId: "computer-macos-permissions",
+    scope: "environment",
+    macOnly: true,
+    desktopOnly: true,
     searchTerms: [msg("screen recording accessibility tcc permission helper")],
   },
   {

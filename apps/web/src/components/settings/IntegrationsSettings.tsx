@@ -1686,7 +1686,9 @@ export function BrowserSettingsPanel() {
   const gt = useGT();
   const desktopOnly = !isElectron;
   const desktopOnlyMessage = desktopOnly ? gt`Only available in the desktop app.` : undefined;
-  const environmentId = usePrimaryEnvironmentId();
+  const scope = useSettingsScope();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const environmentId = scope.environment?.environmentId ?? primaryEnvironmentId;
   const settings = useScopedSettings();
   const externalBrowser = useExternalBrowserSnapshot(environmentId);
   const computerSnapshot = useComputerSnapshot(environmentId);
@@ -1694,73 +1696,73 @@ export function BrowserSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      <div className="space-y-6">
-        <SurfaceRoutingStrip active="browser" />
-        <SurfaceStatusCard
-          surface="browser"
-          tone={settings.enableAgentBrowserAccess ? "ready" : "off"}
-          badgeLabel={
-            pairedCount > 0
-              ? gt`Ready · ${pairedCount} external`
-              : settings.enableAgentBrowserAccess
-                ? gt`Ready · Built-in`
-                : gt`Off`
-          }
-          title={gt`Browser control`}
-          description={
-            pairedCount > 0
-              ? gt`Agents use preview_* tools for both T3's built-in preview and your paired browser extensions, with per-origin approvals and live viewing.`
-              : gt`Agents use preview_* tools for web pages and localhost previews. Pair your Chrome, Firefox, or Safari extension below to share signed-in tabs.`
-          }
-        />
-        <SettingsSection id="browser-agent-access" title={gt`Agent access`}>
-          <AgentBrowserAccessSetting />
-          <ExternalBrowserSettings />
-        </SettingsSection>
-        <SurfaceGrantsSection
-          environmentId={environmentId}
-          surface="browser"
-          grants={computerSnapshot?.grants ?? []}
-          title={gt`Origin permissions`}
-          description={gt`Web origins approved for external browser automation on this environment.`}
-          emptyMessage={gt`No standing browser origin grants yet. External browser tabs prompt per origin on first access.`}
-        />
-        <SettingsSection id="browser" title={gt`Browsing`}>
+      <SurfaceRoutingStrip active="browser" />
+      <SurfaceStatusCard
+        surface="browser"
+        tone={settings.enableAgentBrowserAccess ? "ready" : "off"}
+        badgeLabel={
+          pairedCount > 0
+            ? gt`Ready · ${{ count: pairedCount }} external`
+            : settings.enableAgentBrowserAccess
+              ? gt`Ready · Built-in`
+              : gt`Off`
+        }
+        title={gt`Browser control`}
+        description={
+          pairedCount > 0
+            ? gt`Agents use preview_* tools for both T3's built-in preview and your paired browser extensions, with per-origin approvals and live viewing.`
+            : gt`Agents use preview_* tools for web pages and localhost previews. Pair your Chrome, Firefox, or Safari extension below to share signed-in tabs.`
+        }
+      />
+      <SettingsSection id="browser-agent-access" title={gt`Agent access`}>
+        <AgentBrowserAccessSetting />
+        <ExternalBrowserSettings />
+      </SettingsSection>
+      <SurfaceGrantsSection
+        environmentId={environmentId}
+        surface="browser"
+        grants={computerSnapshot?.grants ?? []}
+        title={gt`Origin permissions`}
+        description={gt`Web origins approved for external browser automation on this environment.`}
+        emptyMessage={gt`No standing browser origin grants yet. External browser tabs prompt per origin on first access.`}
+      />
+      <SettingsSection id="browser" title={gt`Browsing`}>
+        <SettingsUnavailableGroup message={desktopOnlyMessage}>
+          <BrowserProfilesSetting disabled={desktopOnly} />
+          <BrowserLinkTargetSetting disabled={desktopOnly} />
+          <BrowserAutoShowFloatingPreviewSetting disabled={desktopOnly} />
+        </SettingsUnavailableGroup>
+        {/* Not desktop-only: web clients search from server-run browser tabs too. */}
+        <BrowserSearchEngineSetting />
+        <AdvancedSettings
+          targetIds={[
+            searchableSetting("browser-default-viewport").id,
+            searchableSetting("browser-default-zoom").id,
+            searchableSetting("browser-default-appearance").id,
+          ]}
+        >
           <SettingsUnavailableGroup message={desktopOnlyMessage}>
-            <BrowserProfilesSetting disabled={desktopOnly} />
-            <BrowserLinkTargetSetting disabled={desktopOnly} />
-            <BrowserAutoShowFloatingPreviewSetting disabled={desktopOnly} />
+            <BrowserViewportSetting disabled={desktopOnly} />
+            <BrowserZoomSetting disabled={desktopOnly} />
+            <BrowserAppearanceSetting disabled={desktopOnly} />
           </SettingsUnavailableGroup>
-          {/* Not desktop-only: web clients search from server-run browser tabs too. */}
-          <BrowserSearchEngineSetting />
-          <AdvancedSettings
-            targetIds={[
-              searchableSetting("browser-default-viewport").id,
-              searchableSetting("browser-default-zoom").id,
-              searchableSetting("browser-default-appearance").id,
-            ]}
-          >
-            <SettingsUnavailableGroup message={desktopOnlyMessage}>
-              <BrowserViewportSetting disabled={desktopOnly} />
-              <BrowserZoomSetting disabled={desktopOnly} />
-              <BrowserAppearanceSetting disabled={desktopOnly} />
-            </SettingsUnavailableGroup>
-          </AdvancedSettings>
-        </SettingsSection>
-        <SettingsSection id="browser-recordings" title={gt`Recordings`}>
-          <SettingsUnavailableGroup message={desktopOnlyMessage}>
-            <BrowserRecordingFrameRateSetting disabled={desktopOnly} />
-            <BrowserRecordingInputSettings disabled={desktopOnly} />
-          </SettingsUnavailableGroup>
-        </SettingsSection>
-      </div>
+        </AdvancedSettings>
+      </SettingsSection>
+      <SettingsSection id="browser-recordings" title={gt`Recordings`}>
+        <SettingsUnavailableGroup message={desktopOnlyMessage}>
+          <BrowserRecordingFrameRateSetting disabled={desktopOnly} />
+          <BrowserRecordingInputSettings disabled={desktopOnly} />
+        </SettingsUnavailableGroup>
+      </SettingsSection>
     </SettingsPageContainer>
   );
 }
 
 export function DevicesSettingsPanel() {
   const gt = useGT();
-  const environmentId = usePrimaryEnvironmentId();
+  const scope = useSettingsScope();
+  const primaryEnvironmentId = usePrimaryEnvironmentId();
+  const environmentId = scope.environment?.environmentId ?? primaryEnvironmentId;
   const settings = useScopedSettings();
   const { state: deviceState } = useDeviceState(environmentId);
   const readiness = deviceHubReadiness(deviceState);
@@ -1775,25 +1777,23 @@ export function DevicesSettingsPanel() {
 
   return (
     <SettingsPageContainer>
-      <div className="space-y-6">
-        <SurfaceRoutingStrip active="device" />
-        <SurfaceStatusCard
-          surface="device"
-          tone={tone}
-          badgeLabel={
-            !enabled
-              ? gt`Off`
-              : readiness.ready
-                ? gt`Ready`
-                : readiness.busy
-                  ? gt`Setting up`
-                  : gt`Setup needed`
-          }
-          title={gt`Mobile devices`}
-          description={gt`Agents drive iOS Simulators and Android Emulators through device_* tools and agent-device while streaming live to the Device panel.`}
-        />
-        <DeviceIntegrationSettings />
-      </div>
+      <SurfaceRoutingStrip active="device" />
+      <SurfaceStatusCard
+        surface="device"
+        tone={tone}
+        badgeLabel={
+          !enabled
+            ? gt`Off`
+            : readiness.ready
+              ? gt`Ready`
+              : readiness.busy
+                ? gt`Setting up`
+                : gt`Setup needed`
+        }
+        title={gt`Mobile devices`}
+        description={gt`Agents drive iOS Simulators and Android Emulators through device_* tools and agent-device while streaming live to the Device panel.`}
+      />
+      <DeviceIntegrationSettings />
     </SettingsPageContainer>
   );
 }

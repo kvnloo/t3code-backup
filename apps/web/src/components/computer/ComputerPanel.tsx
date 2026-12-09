@@ -34,8 +34,13 @@ import {
 } from "react";
 
 import { computerEnvironment, useComputerSnapshot } from "~/state/computer";
-import { useEnvironmentHttpBaseUrl } from "~/state/environments";
 import { useEnvironmentScope } from "~/state/session";
+import {
+  buildSurfaceMediaInputUrl,
+  buildSurfaceMediaStreamUrl,
+  refreshSurfaceMediaAccess,
+  useSurfaceMediaAccess,
+} from "~/state/surfaceMedia";
 import { useAtomCommand } from "~/state/use-atom-command";
 
 import { Badge } from "../ui/badge";
@@ -43,6 +48,29 @@ import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 
 const COMPUTER_STREAM_ID = "computer:local";
+
+function drawSurfaceFrameToCanvas(
+  canvas: HTMLCanvasElement | null,
+  ctxRef: { current: CanvasRenderingContext2D | null },
+  frame: ImageBitmap | VideoFrame,
+): void {
+  try {
+    if (!canvas) return;
+    const width = "displayWidth" in frame ? frame.displayWidth : frame.width;
+    const height = "displayHeight" in frame ? frame.displayHeight : frame.height;
+    if (width <= 0 || height <= 0) return;
+    if (canvas.width !== width) canvas.width = width;
+    if (canvas.height !== height) canvas.height = height;
+    let ctx = ctxRef.current;
+    if (ctx === null || ctx.canvas !== canvas) {
+      ctx = canvas.getContext("2d");
+      ctxRef.current = ctx;
+    }
+    ctx?.drawImage(frame, 0, 0, width, height);
+  } finally {
+    frame.close();
+  }
+}
 
 export function ComputerPanel({
   environmentId,
@@ -53,7 +81,7 @@ export function ComputerPanel({
 }) {
   const gt = useGT();
   const snapshot = useComputerSnapshot(environmentId);
-  const httpBaseUrl = useEnvironmentHttpBaseUrl(environmentId);
+  const mediaAccess = useSurfaceMediaAccess(environmentId, { retry: visible });
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
 
   const controlComputer = useAtomCommand(computerEnvironment.control, { reportFailure: false });
@@ -62,13 +90,31 @@ export function ComputerPanel({
   });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
   const inputChannelRef = useRef<SurfaceMediaInputChannel | null>(null);
-  const [mediaConfig, setMediaConfig] = useState<SurfaceMediaConfig | null>(null);
-  const [mediaStatus, setMediaStatus] = useState<SurfaceMediaStatus | null>(null);
-  const [hasFrame, setHasFrame] = useState(false);
+  const pendingWheelRef = useRef<{ x: number; y: number; deltaX: number; deltaY: number } | null>(
+    null,
+  );
+  const wheelRafRef = useRef<number | null>(null);
+  const [docVisible, setDocVisible] = useState(
+    () => typeof document === "undefined" || !document.hidden,
+  );
+  const [mediaConfigEntry, setMediaConfigEntry] = useState<{
+    readonly envId: EnvironmentId;
+    readonly value: SurfaceMediaConfig;
+  } | null>(null);
+  const [mediaStatusEntry, setMediaStatusEntry] = useState<{
+    readonly envId: EnvironmentId;
+    readonly value: SurfaceMediaStatus;
+  } | null>(null);
+  const [frameEnvId, setFrameEnvId] = useState<EnvironmentId | null>(null);
   const [showJournal, setShowJournal] = useState(false);
   const [busyControl, setBusyControl] = useState(false);
   const [busyApprovalId, setBusyApprovalId] = useState<string | null>(null);
+
+  const mediaConfig = mediaConfigEntry?.envId === environmentId ? mediaConfigEntry.value : null;
+  const mediaStatus = mediaStatusEntry?.envId === environmentId ? mediaStatusEntry.value : null;
+  const hasFrame = frameEnvId === environmentId;
 
   const enabled = snapshot?.enabled === true;
   const host = snapshot?.host;
@@ -76,64 +122,82 @@ export function ComputerPanel({
   const pendingApprovals = snapshot?.pendingApprovals ?? [];
   const journal = snapshot?.recentJournal ?? [];
 
-  // Connect to dedicated binary `/api/surface-media/stream` ONLY while panel is visible and enabled.
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronizes the browser fetch stream and canvas sink with visibility and server URL.
+  // Pause media subscription whenever the browser tab/window is hidden.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Tracks browser document visibility to avoid background streaming work.
   useEffect(() => {
-    if (!visible || !enabled || !httpBaseUrl) {
+    if (typeof document === "undefined") return;
+    const onVisibilityChange = () => setDocVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => document.removeEventListener("visibilitychange", onVisibilityChange);
+  }, []);
+
+  // Connect to dedicated binary `/api/surface-media/stream` ONLY while panel and document are visible.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronizes the browser fetch stream and canvas sink with visibility and auth access.
+  useEffect(() => {
+    if (!visible || !docVisible || !enabled || !mediaAccess) {
       return;
     }
-    const streamUrl = `${httpBaseUrl.replace(/\/$/u, "")}/api/surface-media/stream?streamId=${encodeURIComponent(COMPUTER_STREAM_ID)}`;
-    const disconnect = connectSurfaceMediaStream(streamUrl, {
-      onConfig: (config) => {
-        setMediaConfig(config);
+    const streamUrl = buildSurfaceMediaStreamUrl(mediaAccess, COMPUTER_STREAM_ID);
+    const disconnect = connectSurfaceMediaStream(
+      streamUrl,
+      {
+        onConfig: (config) => {
+          setMediaConfigEntry({ envId: environmentId, value: config });
+        },
+        onFrame: (frame) => {
+          drawSurfaceFrameToCanvas(canvasRef.current, ctxRef, frame);
+          setFrameEnvId(environmentId);
+        },
+        onStatus: (status) => {
+          setMediaStatusEntry({ envId: environmentId, value: status });
+        },
+        onUnauthorized: () => {
+          refreshSurfaceMediaAccess(environmentId);
+        },
+        onError: (err) => {
+          setMediaStatusEntry({
+            envId: environmentId,
+            value: { state: "unavailable", detail: err.message },
+          });
+        },
       },
-      onFrame: (frame) => {
-        const canvas = canvasRef.current;
-        if (canvas) {
-          const width = "displayWidth" in frame ? frame.displayWidth : frame.width;
-          const height = "displayHeight" in frame ? frame.displayHeight : frame.height;
-          if (width > 0 && height > 0) {
-            if (canvas.width !== width) canvas.width = width;
-            if (canvas.height !== height) canvas.height = height;
-            const ctx = canvas.getContext("2d");
-            ctx?.drawImage(frame, 0, 0, width, height);
-          }
-        }
-        frame.close();
-        setHasFrame(true);
-      },
-      onStatus: (status) => {
-        setMediaStatus(status);
-      },
-      onError: (err) => {
-        setMediaStatus({ state: "unavailable", detail: err.message });
-      },
-    });
+      { credentials: mediaAccess.credentials ? "include" : "omit" },
+    );
     return () => {
       disconnect();
     };
-  }, [enabled, httpBaseUrl, visible]);
+  }, [docVisible, enabled, environmentId, mediaAccess, visible]);
 
   // Open interactive input WebSocket only while the user holds control and can operate.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronizes the dedicated human-takeover WebSocket with control ownership.
   useEffect(() => {
-    if (!visible || !enabled || !canOperate || !httpBaseUrl || control?.controller !== "you") {
+    if (
+      !visible ||
+      !docVisible ||
+      !enabled ||
+      !canOperate ||
+      !mediaAccess ||
+      control?.controller !== "you"
+    ) {
       inputChannelRef.current?.close();
       inputChannelRef.current = null;
       return;
     }
-    const wsBase = httpBaseUrl.replace(/^http/u, "ws").replace(/\/$/u, "");
-    const channel = openSurfaceMediaInputChannel(
-      `${wsBase}/api/surface-media/input?streamId=${encodeURIComponent(COMPUTER_STREAM_ID)}`,
-    );
+    const wsUrl = buildSurfaceMediaInputUrl(mediaAccess, COMPUTER_STREAM_ID);
+    const channel = openSurfaceMediaInputChannel(wsUrl);
     inputChannelRef.current = channel;
     return () => {
+      if (wheelRafRef.current !== null) {
+        cancelAnimationFrame(wheelRafRef.current);
+        wheelRafRef.current = null;
+      }
+      pendingWheelRef.current = null;
       channel.close();
       if (inputChannelRef.current === channel) {
         inputChannelRef.current = null;
       }
     };
-  }, [canOperate, control?.controller, enabled, httpBaseUrl, visible]);
+  }, [canOperate, control?.controller, docVisible, enabled, mediaAccess, visible]);
 
   const mapCanvasCoords = (event: MouseEvent<HTMLCanvasElement>) => {
     const canvas = canvasRef.current;
@@ -142,8 +206,17 @@ export function ComputerPanel({
     if (rect.width <= 0 || rect.height <= 0) return null;
     const logicalWidth = mediaConfig?.logicalWidth ?? mediaConfig?.width ?? canvas.width;
     const logicalHeight = mediaConfig?.logicalHeight ?? mediaConfig?.height ?? canvas.height;
-    const x = Math.round(((event.clientX - rect.left) / rect.width) * logicalWidth);
-    const y = Math.round(((event.clientY - rect.top) / rect.height) * logicalHeight);
+    const x = Math.max(
+      0,
+      Math.min(logicalWidth, Math.round(((event.clientX - rect.left) / rect.width) * logicalWidth)),
+    );
+    const y = Math.max(
+      0,
+      Math.min(
+        logicalHeight,
+        Math.round(((event.clientY - rect.top) / rect.height) * logicalHeight),
+      ),
+    );
     return { x, y };
   };
 
@@ -175,8 +248,9 @@ export function ComputerPanel({
     }
   };
 
-  const handleCanvasClick = (event: MouseEvent<HTMLCanvasElement>) => {
+  const handleCanvasMouseDown = (event: MouseEvent<HTMLCanvasElement>) => {
     if (!canOperate) return;
+    canvasRef.current?.focus();
     const coords = mapCanvasCoords(event);
     if (!coords) return;
     if (control?.controller !== "you") {
@@ -191,17 +265,45 @@ export function ComputerPanel({
     });
   };
 
-  const handleCanvasWheel = (event: WheelEvent<HTMLCanvasElement>) => {
+  const handleCanvasMouseUp = (event: MouseEvent<HTMLCanvasElement>) => {
     if (!canOperate || control?.controller !== "you") return;
     const coords = mapCanvasCoords(event);
     if (!coords) return;
     inputChannelRef.current?.send({
-      kind: "wheel",
+      kind: "pointerUp",
       x: coords.x,
       y: coords.y,
-      deltaX: Math.round(event.deltaX),
-      deltaY: Math.round(event.deltaY),
+      button: event.button === 2 ? "right" : event.button === 1 ? "middle" : "left",
     });
+  };
+
+  const handleCanvasWheel = (event: WheelEvent<HTMLCanvasElement>) => {
+    if (!canOperate || control?.controller !== "you") return;
+    const coords = mapCanvasCoords(event);
+    if (!coords) return;
+    const prev = pendingWheelRef.current;
+    pendingWheelRef.current = {
+      x: coords.x,
+      y: coords.y,
+      deltaX: (prev?.deltaX ?? 0) + Math.round(event.deltaX),
+      deltaY: (prev?.deltaY ?? 0) + Math.round(event.deltaY),
+    };
+    if (wheelRafRef.current === null) {
+      wheelRafRef.current = requestAnimationFrame(() => {
+        wheelRafRef.current = null;
+        const queued = pendingWheelRef.current;
+        pendingWheelRef.current = null;
+        if (queued !== null) {
+          inputChannelRef.current?.send({
+            kind: "wheel",
+            x: queued.x,
+            y: queued.y,
+            deltaX: queued.deltaX,
+            deltaY: queued.deltaY,
+          });
+        }
+      });
+    }
   };
 
   const handleCanvasKeyDown = (event: KeyboardEvent<HTMLCanvasElement>) => {
@@ -253,16 +355,18 @@ export function ComputerPanel({
             variant={
               control?.controller === "agent"
                 ? "info"
-                : control?.controller === "you"
+                : control?.controller === "you" || control?.pausedByHandoff
                   ? "warning"
                   : "secondary"
             }
           >
-            {control?.controller === "agent"
-              ? gt`Agent driving`
-              : control?.controller === "you"
-                ? gt`You're in control`
-                : gt`Watching`}
+            {control?.pausedByHandoff
+              ? gt`Your turn`
+              : control?.controller === "agent"
+                ? gt`Agent driving`
+                : control?.controller === "you"
+                  ? gt`You're in control`
+                  : gt`Watching`}
           </Badge>
           <span className="truncate text-xs font-medium text-foreground">
             {mediaStatus?.activeApp ?? control?.activeApp ?? gt`Desktop`}
@@ -325,7 +429,7 @@ export function ComputerPanel({
             >
               <div className="min-w-0 flex-1">
                 <div className="text-xs font-medium text-foreground">
-                  {gt`Allow agent to control ${approval.appName}?`}
+                  {gt`Allow agent to control ${{ app: approval.appName }}?`}
                 </div>
                 <div className="truncate text-2xs text-muted-foreground">
                   {approval.actionSummary}
@@ -352,6 +456,7 @@ export function ComputerPanel({
                 <Button
                   size="xs"
                   variant="ghost"
+                  aria-label={gt`Deny`}
                   disabled={!canOperate || busyApprovalId !== null}
                   onClick={() => void handleApproval(approval.approvalId, "deny")}
                 >
@@ -368,7 +473,11 @@ export function ComputerPanel({
         <canvas
           ref={canvasRef}
           tabIndex={0}
-          onClick={handleCanvasClick}
+          role="application"
+          aria-label={gt`Live computer view`}
+          onMouseDown={handleCanvasMouseDown}
+          onMouseUp={handleCanvasMouseUp}
+          onContextMenu={(event) => event.preventDefault()}
           onWheel={handleCanvasWheel}
           onKeyDown={handleCanvasKeyDown}
           className="max-h-full max-w-full cursor-pointer object-contain outline-none"

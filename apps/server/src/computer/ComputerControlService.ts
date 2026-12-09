@@ -15,6 +15,7 @@ import {
   type ComputerWindow,
   type CuaApplication,
   type ProjectId,
+  type ProviderInteractionMode,
   type RuntimeMode,
   type SurfaceAccessTier,
   type ThreadId,
@@ -33,26 +34,30 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
-import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as CuaDriver from "../cua/CuaDriver.ts";
-import { SessionControl } from "../preview/SessionControl.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SurfaceMediaHub from "../surface/SurfaceMediaHub.ts";
 import * as SurfacePolicy from "../surface/SurfacePolicy.ts";
 
-export const COMPUTER_MEDIA_STREAM_ID = "computer:local";
+const COMPUTER_MEDIA_STREAM_ID = "computer:local";
 const SDK_CALL_TIMEOUT = "8 seconds";
 const SDK_SHUTDOWN_TIMEOUT = "2 seconds";
 const APPROVAL_TIMEOUT = "5 minutes";
 const APPS_CACHE_TTL_MS = 4_000;
 const WINDOWS_CACHE_TTL_MS = 1_500;
-const CAPTURE_INTERVAL_MS = 500;
+const CAPTURE_ACTIVE_INTERVAL_MS = 500;
+const CAPTURE_IDLE_INTERVAL_MS = 1_500;
+const CAPTURE_IDLE_THRESHOLD = 6;
 const MAX_BATCH_ACTIONS = 12;
+const MAX_WAIT_MS = 10_000;
 const MAX_IDEMPOTENCY_ENTRIES = 64;
+const MAX_TREE_MARKDOWN_CHARS = 32_768;
+const MAX_PNG_PIXELS = 33_177_600;
+const POINTER_MOVE_MIN_INTERVAL_MS = 50;
 
 const LINUX_DAEMON_RE =
   /^(?:systemd|kthreadd|kworker|ksoftirqd|migration|rcu_|cpuhp|kdevtmpfs|netns|khungtaskd|oom_reaper|writeback|kcompactd|ksmd|khugepaged|kintegrityd|kblockd|blkcg_|tpm_dev|ata_sff|md|edac-|devfreq|watchdogd|irq\/|scsi_|dm_|jbd2|ext4-|dbus-|pipewire|wireplumber|pulseaudio|gvfs|xdg-|at-spi|ibus-|fcitx|gnome-shell-calendar|evolution-|tracker-|goa-|gsd-|dconf-|polkit|gcr-|ssh-agent|gpg-agent|chrome_crashpad|crashpad_handler|chrome-headless|headless_shell|node|bun|python|bash|sh|zsh|fish|tmux|screen|sshd|cron|udevd|journald|logind|resolved|timesyncd|networkd|avahi|cupsd|dockerd|containerd|tailscaled|cloudflared)/i;
@@ -62,6 +67,21 @@ const KNOWN_BROWSER_APP_RE =
 
 export const isLikelyBrowserAppName = (appName: string): boolean =>
   KNOWN_BROWSER_APP_RE.test(appName.trim());
+
+const isHardDeniedWindow = (win: ComputerWindow): boolean =>
+  SurfacePolicy.checkHardDeny({
+    surface: "computer",
+    target: win.bundleId ?? win.appName,
+    targetLabel: win.appName,
+    windowTitle: win.title,
+  }) !== null;
+
+const isHardDeniedApp = (app: CuaApplication): boolean =>
+  SurfacePolicy.checkHardDeny({
+    surface: "computer",
+    target: app.bundleId ?? app.name,
+    targetLabel: app.name,
+  }) !== null;
 
 /** Filters Linux `/proc` noise so `@App` and `computer_status` only surface real user-facing GUI apps. */
 export const filterUserFacingApps = (
@@ -88,7 +108,6 @@ export const filterUserFacingApps = (
 
     if (platform === "linux" && !hasWindow) {
       if (LINUX_DAEMON_RE.test(trimmed)) continue;
-      // On Linux without an active window, keep only entries backed by a desktop launcher / launchPath.
       const hasDesktopLauncher =
         app.launchPath !== undefined &&
         (app.launchPath.endsWith(".desktop") ||
@@ -107,7 +126,6 @@ export const filterUserFacingApps = (
     });
   }
 
-  // Ensure any app with a visible window is included even if `listApps` missed it.
   for (const win of windows) {
     const key = (win.bundleId ?? win.appName).toLowerCase();
     if (seen.has(key)) continue;
@@ -129,26 +147,49 @@ export const filterUserFacingApps = (
   });
 };
 
-/**
- * Detects 100% solid-black PNG captures returned by uncomposited X11 when a window is occluded.
- * Samples inflated IDAT scanlines so false positives on dark UIs are avoided while pure black
- * frames (all RGB bytes === 0) are reliably caught.
- */
-export const detectSolidBlackPng = (bytes: Uint8Array): boolean => {
-  if (bytes.byteLength < 33) return false;
-  // PNG signature: 89 50 4E 47 0D 0A 1A 0A
-  if (bytes[0] !== 0x89 || bytes[1] !== 0x50 || bytes[2] !== 0x4e || bytes[3] !== 0x47) {
-    return false;
+/** Parses width and height from a PNG IHDR chunk without decompressing image data. */
+export const parsePngDimensions = (
+  bytes: Uint8Array,
+): { readonly width: number; readonly height: number } | null => {
+  if (bytes.byteLength < 24) return null;
+  if (
+    bytes[0] !== 0x89 ||
+    bytes[1] !== 0x50 ||
+    bytes[2] !== 0x4e ||
+    bytes[3] !== 0x47 ||
+    bytes[4] !== 0x0d ||
+    bytes[5] !== 0x0a ||
+    bytes[6] !== 0x1a ||
+    bytes[7] !== 0x0a
+  ) {
+    return null;
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const width = view.getUint32(16, false);
   const height = view.getUint32(20, false);
+  if (width === 0 || height === 0) return null;
+  return { width, height };
+};
+
+/**
+ * Exact 100% solid-black PNG detector across all 5 PNG scanline filters (None, Sub, Up, Average,
+ * Paeth). By induction, if every prior RGB sample is 0, every filter predictor evaluates to 0, so
+ * the first non-black pixel in scanline order must have a non-zero residual byte. Any real UI
+ * image exits on the first non-black pixel without allocating a reconstruction buffer.
+ */
+export const detectSolidBlackPng = (bytes: Uint8Array): boolean => {
+  const dims = parsePngDimensions(bytes);
+  if (dims === null || bytes.byteLength < 33) return false;
+  const { width, height } = dims;
+  if (width * height > MAX_PNG_PIXELS) return false;
   const bitDepth = bytes[24];
   const colorType = bytes[25];
-  if (width === 0 || height === 0 || bitDepth !== 8 || (colorType !== 2 && colorType !== 6)) {
+  const interlace = bytes[28];
+  if (bitDepth !== 8 || (colorType !== 2 && colorType !== 6) || interlace !== 0) {
     return false;
   }
   const channels = colorType === 6 ? 4 : 3;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const idatChunks: Uint8Array[] = [];
   let offset = 8;
   while (offset + 12 <= bytes.byteLength) {
@@ -171,23 +212,19 @@ export const detectSolidBlackPng = (bytes: Uint8Array): boolean => {
   }
   if (idatChunks.length === 0) return false;
   try {
-    const compressed = Buffer.concat(idatChunks);
-    const raw = NodeZlib.inflateSync(compressed);
     const stride = 1 + width * channels;
-    const rowStep = Math.max(1, Math.floor(height / 32));
-    const colStep = Math.max(1, Math.floor(width / 32));
-    for (let y = 0; y < height; y += rowStep) {
+    const expectedLength = stride * height;
+    const compressed = idatChunks.length === 1 ? idatChunks[0]! : Buffer.concat(idatChunks);
+    const raw = NodeZlib.inflateSync(compressed, { maxOutputLength: expectedLength });
+    if (raw.byteLength < expectedLength) return false;
+    for (let y = 0; y < height; y++) {
       const rowStart = y * stride;
-      if (rowStart + stride > raw.byteLength) break;
-      // Only trust fast raw inspection when filter byte is 0 (None) or 1 (Sub); otherwise check non-zero RGB deltas.
-      const filter = raw[rowStart];
-      if (filter !== 0 && filter !== 1 && filter !== 2) return false;
-      for (let x = 0; x < width; x += colStep) {
-        const px = rowStart + 1 + x * channels;
-        const r = raw[px] ?? 0;
-        const g = raw[px + 1] ?? 0;
-        const b = raw[px + 2] ?? 0;
-        if (r !== 0 || g !== 0 || b !== 0) return false;
+      const filter = raw[rowStart]!;
+      if (filter > 4) return false;
+      for (let px = rowStart + 1, rowEnd = rowStart + stride; px < rowEnd; px += channels) {
+        if (raw[px] !== 0 || raw[px + 1] !== 0 || raw[px + 2] !== 0) {
+          return false;
+        }
       }
     }
     return true;
@@ -196,10 +233,30 @@ export const detectSolidBlackPng = (bytes: Uint8Array): boolean => {
   }
 };
 
+const hashBase64Frame = (base64: string): string => {
+  // Fast FNV-1a 32-bit dual-lane hash over length + full base64 string (no node:crypto needed).
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  const len = base64.length;
+  for (let i = 0; i < len; i++) {
+    const c = base64.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + i), 0x01000193);
+  }
+  return `${len}:${h1 >>> 0}:${h2 >>> 0}`;
+};
+
+const truncateTreeMarkdown = (text: string | undefined): string | undefined => {
+  if (!text) return undefined;
+  if (text.length <= MAX_TREE_MARKDOWN_CHARS) return text;
+  return `${text.slice(0, MAX_TREE_MARKDOWN_CHARS)}\n...[truncated]`;
+};
+
 export interface ComputerCallerContext {
   readonly threadId?: ThreadId | undefined;
   readonly projectId?: ProjectId | undefined;
   readonly runtimeMode: RuntimeMode;
+  readonly interactionMode?: ProviderInteractionMode | undefined;
   readonly maxRuntimeMode?: RuntimeMode | undefined;
   readonly provenance: SurfacePolicy.SurfaceProvenance;
 }
@@ -238,7 +295,6 @@ export interface ComputerActOptions {
   readonly windowId?: string | undefined;
   readonly dispatch?: "background" | "foreground" | undefined;
   readonly batchId?: string | undefined;
-  readonly snapshotAfter?: boolean | undefined;
 }
 
 export interface ComputerActOutput {
@@ -248,7 +304,6 @@ export interface ComputerActOutput {
   readonly error?: string | undefined;
   readonly generation: number;
   readonly replayedFromBatchId?: boolean | undefined;
-  readonly snapshot?: ComputerSnapshotOutput | undefined;
 }
 
 export interface ComputerAppOperation {
@@ -265,7 +320,7 @@ export interface ComputerAppOutput {
 }
 
 export interface ComputerHandoffOptions {
-  readonly action: "pause" | "resume" | "status";
+  readonly action: "pause" | "status";
   readonly reason?: string | undefined;
 }
 
@@ -291,8 +346,10 @@ export interface ComputerDriverClient {
 }
 
 const requireSdk = NodeModule.createRequire(import.meta.url);
+let cachedCuaSdk: CuaSdkModule | null = null;
 
 const loadCuaSdk = Effect.gen(function* () {
+  if (cachedCuaSdk !== null) return cachedCuaSdk;
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   for (const root of requireSdk.resolve.paths("@trycua/cua-driver") ?? []) {
@@ -301,7 +358,7 @@ const loadCuaSdk = Effect.gen(function* () {
       .exists(path.join(dir, "package.json"))
       .pipe(Effect.orElseSucceed(() => false));
     if (installed) {
-      return yield* Effect.try({
+      const loaded = yield* Effect.try({
         try: () => requireSdk(path.join(dir, "dist", "index.js")) as CuaSdkModule,
         catch: (cause) =>
           new ComputerControlError({
@@ -309,6 +366,8 @@ const loadCuaSdk = Effect.gen(function* () {
             detail: `Failed to load Cua Driver SDK: ${String(cause)}`,
           }),
       });
+      cachedCuaSdk = loaded;
+      return loaded;
     }
   }
   return yield* new ComputerControlError({
@@ -347,10 +406,15 @@ const connectCuaDriverClient = (
           for (const win of res.windows) {
             const appName = win.appName?.trim();
             if (!appName) continue;
+            const rawBundleId =
+              "bundleId" in win && typeof (win as { bundleId?: unknown }).bundleId === "string"
+                ? (win as { bundleId: string }).bundleId.trim()
+                : undefined;
             windows.push({
               windowId: String(win.windowId),
               title: win.title ?? "",
               appName,
+              ...(rawBundleId ? { bundleId: rawBundleId } : {}),
               ...(win.pid !== undefined && win.pid > 0 ? { pid: win.pid } : {}),
               bounds: {
                 x: win.bounds.x,
@@ -445,7 +509,21 @@ export interface ComputerControlDependencies {
   readonly platform?: NodeJS.Platform | undefined;
 }
 
-export const make = Effect.fn("ComputerControlService.make")(function* (
+type ResolvedAgentTarget =
+  | { readonly kind: "window"; readonly window: ComputerWindow }
+  | { readonly kind: "desktop" };
+
+const windowMatchesAppHint = (win: ComputerWindow, app: string): boolean => {
+  const lower = app.trim().toLowerCase();
+  if (lower.length === 0) return true;
+  return (
+    win.appName.toLowerCase() === lower ||
+    win.appName.toLowerCase().includes(lower) ||
+    win.bundleId?.toLowerCase() === lower
+  );
+};
+
+const make = Effect.fn("ComputerControlService.make")(function* (
   deps: ComputerControlDependencies = {},
 ) {
   const driver = yield* CuaDriver.CuaDriver;
@@ -463,9 +541,9 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
   const platform = deps.platform ?? hostPlatform;
   const nowIso = DateTime.now.pipe(Effect.map(DateTime.formatIso));
 
-  const eventsPubSub = yield* PubSub.unbounded<ComputerEvent>();
+  const eventsPubSub = yield* PubSub.sliding<ComputerEvent>(32);
   const sdkMutex = yield* Semaphore.make(1);
-  const sessionControl = new SessionControl(null);
+  const captureMutex = yield* Semaphore.make(1);
 
   let controlState: ComputerControlState = {
     controller: "unclaimed",
@@ -474,7 +552,6 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
     updatedAt: yield* nowIso,
   };
 
-  // Generation-bound AX element ref map: ref -> { windowId, pid, elementIndex, bounds }
   let elementRefs = new Map<
     string,
     {
@@ -482,17 +559,11 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
       readonly windowId: string;
       readonly pid?: number | undefined;
       readonly elementIndex: number;
-      readonly bounds?:
-        | {
-            readonly x: number;
-            readonly y: number;
-            readonly width: number;
-            readonly height: number;
-          }
-        | undefined;
     }
   >();
 
+  let pooledDriver: { readonly socketPath: string; readonly client: ComputerDriverClient } | null =
+    null;
   let cachedApps: { readonly at: number; readonly apps: ReadonlyArray<CuaApplication> } | null =
     null;
   let cachedWindows: {
@@ -509,14 +580,38 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
     }
   >();
 
-  let handoffResumeDeferred: Deferred.Deferred<void> | null = null;
   let captureFiber: Fiber.Fiber<void, never> | null = null;
+  let lastFrameHash: string | null = null;
+  let unchangedFrameStreak = 0;
+  let lastPointerMoveAtMs = 0;
 
-  const withDriverClient = <A>(
+  const closePooledDriverUnsafe = Effect.gen(function* () {
+    const existing = pooledDriver;
+    pooledDriver = null;
+    if (existing !== null) {
+      yield* Effect.promise(() => existing.client.close()).pipe(
+        Effect.timeoutOption(SDK_SHUTDOWN_TIMEOUT),
+        Effect.ignore,
+      );
+    }
+  });
+
+  const invalidatePooledDriver = sdkMutex.withPermits(1)(closePooledDriverUnsafe);
+
+  yield* Effect.addFinalizer(() => invalidatePooledDriver.pipe(Effect.ignore));
+
+  const withDriverClientChecked = <A>(
     run: (client: ComputerDriverClient) => Promise<A>,
+    beforeDispatch?: () => ComputerControlError | null,
   ): Effect.Effect<A, ComputerControlError> =>
     sdkMutex.withPermits(1)(
       Effect.gen(function* () {
+        if (beforeDispatch !== undefined) {
+          const guardError = beforeDispatch();
+          if (guardError !== null) {
+            return yield* guardError;
+          }
+        }
         if (!(yield* driver.enabled)) {
           return yield* new ComputerControlError({
             code: "disabled",
@@ -533,16 +628,33 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
               "Cua Driver is not ready yet. Check Settings → Computer for installation status.",
           });
         }
-        const client =
-          deps.connectClient !== undefined
-            ? yield* deps.connectClient(config.value.socketPath)
-            : yield* loadCuaSdk.pipe(
-                Effect.provideService(FileSystem.FileSystem, fs),
-                Effect.provideService(Path.Path, path),
-                Effect.flatMap((sdk) => connectCuaDriverClient(sdk, config.value.socketPath!)),
-              );
-        return yield* Effect.tryPromise({
-          try: () => run(client),
+
+        const socketPath = config.value.socketPath;
+        if (pooledDriver !== null && pooledDriver.socketPath !== socketPath) {
+          yield* closePooledDriverUnsafe;
+        }
+        if (pooledDriver === null) {
+          const client =
+            deps.connectClient !== undefined
+              ? yield* deps.connectClient(socketPath)
+              : yield* loadCuaSdk.pipe(
+                  Effect.provideService(FileSystem.FileSystem, fs),
+                  Effect.provideService(Path.Path, path),
+                  Effect.flatMap((sdk) => connectCuaDriverClient(sdk, socketPath)),
+                );
+          pooledDriver = { socketPath, client };
+        }
+        const activeClient = pooledDriver.client;
+
+        if (beforeDispatch !== undefined) {
+          const postAcquireError = beforeDispatch();
+          if (postAcquireError !== null) {
+            return yield* postAcquireError;
+          }
+        }
+
+        const outcome = yield* Effect.tryPromise({
+          try: () => run(activeClient),
           catch: (cause) =>
             new ComputerControlError({
               code: "unavailable",
@@ -561,15 +673,20 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
               ),
             ),
           ),
-          Effect.ensuring(
-            Effect.promise(() => client.close()).pipe(
-              Effect.timeoutOption(SDK_SHUTDOWN_TIMEOUT),
-              Effect.ignore,
-            ),
-          ),
+          Effect.result,
         );
+
+        if (outcome._tag === "Failure") {
+          yield* closePooledDriverUnsafe;
+          return yield* outcome.failure;
+        }
+        return outcome.success;
       }),
     );
+
+  const withDriverClient = <A>(
+    run: (client: ComputerDriverClient) => Promise<A>,
+  ): Effect.Effect<A, ComputerControlError> => withDriverClientChecked(run);
 
   const listWindowsCached = Effect.fn("ComputerControlService.listWindowsCached")(function* (
     force = false,
@@ -578,30 +695,53 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
     if (!force && cachedWindows !== null && now - cachedWindows.at < WINDOWS_CACHE_TTL_MS) {
       return cachedWindows.windows;
     }
-    const windows = yield* withDriverClient((client) => client.listWindows()).pipe(
-      Effect.orElseSucceed((): ReadonlyArray<ComputerWindow> => []),
-    );
-    cachedWindows = { at: now, windows };
-    return windows;
+    const result = yield* withDriverClient((client) => client.listWindows()).pipe(Effect.result);
+    if (result._tag === "Failure") {
+      return cachedWindows?.windows ?? [];
+    }
+    cachedWindows = { at: now, windows: result.success };
+    return result.success;
   });
 
   const listAppsCached = Effect.fn("ComputerControlService.listAppsCached")(function* (
     force = false,
+    preloadedWindows?: ReadonlyArray<ComputerWindow>,
   ) {
     const now = yield* Clock.currentTimeMillis;
     if (!force && cachedApps !== null && now - cachedApps.at < APPS_CACHE_TTL_MS) {
       return cachedApps.apps;
     }
-    const [rawApps, windows] = yield* Effect.all([
-      withDriverClient((client) => client.listApps()).pipe(
-        Effect.orElseSucceed((): ReadonlyArray<CuaApplication> => []),
-      ),
-      listWindowsCached(force),
-    ]);
-    const filtered = filterUserFacingApps(rawApps, windows, platform);
+    const rawResult = yield* withDriverClient((client) => client.listApps()).pipe(Effect.result);
+    const windows = preloadedWindows ?? (yield* listWindowsCached(force));
+    if (rawResult._tag === "Failure") {
+      return cachedApps?.apps ?? filterUserFacingApps([], windows, platform);
+    }
+    const filtered = filterUserFacingApps(rawResult.success, windows, platform);
     cachedApps = { at: now, apps: filtered };
     return filtered;
   });
+
+  const publishApprovals = Effect.suspend(() =>
+    PubSub.publish(eventsPubSub, {
+      type: "approvalsChanged",
+      pendingApprovals: Array.from(pendingApprovals.values(), (entry) => entry.request),
+    }),
+  );
+
+  const publishGrants = policy.listGrants.pipe(
+    Effect.flatMap((grants) =>
+      PubSub.publish(eventsPubSub, { type: "grantsChanged", grants: [...grants] }),
+    ),
+    Effect.ignore,
+  );
+
+  const publishHost = Effect.all([driver.enabled, driver.status]).pipe(
+    Effect.tap(([, host]) => (!host.running ? invalidatePooledDriver : Effect.void)),
+    Effect.flatMap(([enabled, host]) =>
+      PubSub.publish(eventsPubSub, { type: "hostChanged", enabled, host }),
+    ),
+    Effect.ignore,
+  );
 
   const buildSnapshotState = Effect.fn("ComputerControlService.buildSnapshotState")(function* () {
     const [enabled, host, grants, recentJournal] = yield* Effect.all([
@@ -610,10 +750,8 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
       policy.listGrants,
       policy.recentJournal({ surface: "computer", limit: 30 }),
     ]);
-    const [windows, apps] =
-      enabled && host.running
-        ? yield* Effect.all([listWindowsCached(false), listAppsCached(false)])
-        : [[], []];
+    const windows = enabled && host.running ? yield* listWindowsCached(false) : [];
+    const apps = enabled && host.running ? yield* listAppsCached(false, windows) : [];
     return {
       enabled,
       host,
@@ -628,20 +766,21 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
     } satisfies ComputerStateSnapshot;
   });
 
-  const publishSnapshot = buildSnapshotState().pipe(
-    Effect.flatMap((snapshot) => PubSub.publish(eventsPubSub, { type: "snapshot", snapshot })),
-    Effect.ignore,
-  );
-
   const unsubscribeDriverStatus = driver.onStatusChange(() => {
-    void runForked(publishSnapshot);
+    void runForked(publishHost);
   });
   yield* Effect.addFinalizer(() => Effect.sync(unsubscribeDriverStatus));
+
+  const unsubscribeGrants = policy.onGrantsChange(() => {
+    void runForked(publishGrants);
+  });
+  yield* Effect.addFinalizer(() => Effect.sync(unsubscribeGrants));
 
   const updateControl = Effect.fn("ComputerControlService.updateControl")(function* (
     patch: {
       readonly controller?: ComputerControlState["controller"];
       readonly pausedByHandoff?: boolean;
+      readonly pausedBy?: "agent" | "user" | undefined;
       readonly handoffReason?: string | undefined;
       readonly activeThreadId?: ThreadId | undefined;
       readonly activeApp?: string | undefined;
@@ -653,6 +792,7 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
     if (bumpGeneration) {
       elementRefs = new Map();
     }
+    const nextPausedBy = "pausedBy" in patch ? patch.pausedBy : controlState.pausedBy;
     const nextHandoffReason =
       "handoffReason" in patch ? patch.handoffReason : controlState.handoffReason;
     const nextThreadId =
@@ -666,6 +806,7 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
       controller: patch.controller ?? controlState.controller,
       generation: bumpGeneration ? controlState.generation + 1 : controlState.generation,
       pausedByHandoff: patch.pausedByHandoff ?? controlState.pausedByHandoff,
+      ...(nextPausedBy !== undefined ? { pausedBy: nextPausedBy } : {}),
       ...(nextHandoffReason !== undefined ? { handoffReason: nextHandoffReason } : {}),
       ...(nextThreadId !== undefined ? { activeThreadId: nextThreadId } : {}),
       ...(nextApp !== undefined ? { activeApp: nextApp } : {}),
@@ -674,9 +815,54 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
       updatedAt: yield* nowIso,
     };
     yield* PubSub.publish(eventsPubSub, { type: "controlChanged", control: controlState });
-    yield* publishSnapshot;
     return controlState;
   });
+
+  const checkAgentMayOperateSync = (
+    caller: ComputerCallerContext,
+    expectedGeneration?: number,
+  ): ComputerControlError | null => {
+    if (controlState.controller === "you") {
+      return new ComputerControlError({
+        code: "control-interrupted",
+        detail:
+          "The user currently has control of the computer. Wait until they hand control back.",
+      });
+    }
+    if (controlState.pausedByHandoff) {
+      return new ComputerControlError({
+        code: "control-interrupted",
+        detail: "Computer control is paused. Wait until the user resumes control.",
+      });
+    }
+    if (
+      controlState.controller === "agent" &&
+      controlState.activeThreadId !== undefined &&
+      caller.threadId !== undefined &&
+      controlState.activeThreadId !== caller.threadId
+    ) {
+      return new ComputerControlError({
+        code: "control-interrupted",
+        detail: "Another thread currently holds the computer control lease.",
+      });
+    }
+    if (expectedGeneration !== undefined && controlState.generation !== expectedGeneration) {
+      return new ComputerControlError({
+        code: "control-interrupted",
+        detail:
+          "Interrupted because control changed mid-batch. Take a fresh snapshot before continuing.",
+      });
+    }
+    return null;
+  };
+
+  const assertAgentMayOperate = (
+    caller: ComputerCallerContext,
+    expectedGeneration?: number,
+  ): Effect.Effect<void, ComputerControlError> => {
+    const err = checkAgentMayOperateSync(caller, expectedGeneration);
+    return err === null ? Effect.void : Effect.fail(err);
+  };
 
   const ensurePolicyAndApproval = Effect.fn("ComputerControlService.ensurePolicyAndApproval")(
     function* (
@@ -685,6 +871,7 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
       targetLabel: string,
       tier: SurfaceAccessTier,
       actionSummary: string,
+      windowTitle?: string,
     ) {
       const serverSettings = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
       const provenance: SurfacePolicy.SurfaceProvenance =
@@ -698,10 +885,12 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
       const decision = yield* policy.evaluate({
         provenance,
         runtimeMode: caller.runtimeMode,
+        interactionMode: caller.interactionMode,
         maxRuntimeMode: caller.maxRuntimeMode,
         surface: "computer",
         target,
         targetLabel,
+        windowTitle,
         tier,
         threadId: caller.threadId,
         projectId: caller.projectId,
@@ -717,7 +906,6 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
         });
       }
 
-      // Policy requires user approval: emit request and wait for decision.
       const approvalId = yield* random.uuidV4();
       const deferred = yield* Deferred.make<ComputerApprovalDecision>();
       const request: ComputerApprovalRequest = {
@@ -730,14 +918,14 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
         createdAt: yield* nowIso,
       };
       pendingApprovals.set(approvalId, { request, deferred });
-      yield* publishSnapshot;
+      yield* publishApprovals;
 
       const answer = yield* Deferred.await(deferred).pipe(
         Effect.timeoutOption(APPROVAL_TIMEOUT),
         Effect.ensuring(
           Effect.sync(() => {
             pendingApprovals.delete(approvalId);
-          }).pipe(Effect.andThen(publishSnapshot)),
+          }).pipe(Effect.andThen(publishApprovals)),
         ),
       );
 
@@ -760,7 +948,6 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
           threadId: caller.threadId,
           projectId: caller.projectId,
         });
-        yield* publishSnapshot;
         return created.id;
       }
 
@@ -768,56 +955,115 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
     },
   );
 
-  const resolveTargetWindow = Effect.fn("ComputerControlService.resolveTargetWindow")(function* (
-    app?: string,
-    windowId?: string,
-  ) {
-    const windows = yield* listWindowsCached(false);
-    if (windowId !== undefined) {
-      const byId = windows.find((win) => win.windowId === windowId);
-      if (byId !== undefined) return byId;
-    }
-    if (app !== undefined) {
-      const lower = app.trim().toLowerCase();
-      const byApp =
-        windows.find((win) => win.appName.toLowerCase() === lower) ??
-        windows.find((win) => win.appName.toLowerCase().includes(lower)) ??
-        windows.find((win) => win.bundleId?.toLowerCase() === lower);
-      if (byApp !== undefined) return byApp;
-    }
+  const resolveViewerWindow = Effect.fn("ComputerControlService.resolveViewerWindow")(function* () {
+    const windows = (yield* listWindowsCached(false)).filter((win) => !isHardDeniedWindow(win));
     if (controlState.activeWindowId !== undefined) {
       const active = windows.find((win) => win.windowId === controlState.activeWindowId);
       if (active !== undefined) return active;
     }
+    if (controlState.activeApp !== undefined) {
+      const byApp = windows.find((win) => windowMatchesAppHint(win, controlState.activeApp!));
+      if (byApp !== undefined) return byApp;
+    }
     return windows.find((win) => win.focused) ?? windows[0];
   });
 
+  const resolveTargetForAgent = Effect.fn("ComputerControlService.resolveTargetForAgent")(
+    function* (
+      app?: string,
+      windowId?: string,
+    ): Effect.fn.Return<ResolvedAgentTarget, ComputerControlError> {
+      const trimmedWindowId = windowId?.trim();
+      const trimmedApp = app?.trim();
+
+      if (trimmedWindowId !== undefined && trimmedWindowId.length > 0) {
+        const windows = yield* listWindowsCached(true);
+        const match = windows.find((win) => win.windowId === trimmedWindowId);
+        if (match === undefined) {
+          return yield* new ComputerControlError({
+            code: "invalid-input",
+            detail: `Window '${trimmedWindowId}' was not found. Call computer_status to list open windows.`,
+          });
+        }
+        if (trimmedApp && !windowMatchesAppHint(match, trimmedApp)) {
+          return yield* new ComputerControlError({
+            code: "invalid-input",
+            detail: `Window '${trimmedWindowId}' belongs to ${match.appName}, not '${trimmedApp}'.`,
+          });
+        }
+        return { kind: "window", window: match };
+      }
+
+      if (trimmedApp !== undefined && trimmedApp.length > 0) {
+        if (trimmedApp.toLowerCase() === "desktop") {
+          return { kind: "desktop" };
+        }
+        let windows = yield* listWindowsCached(false);
+        let match =
+          windows.find((win) => win.bundleId?.toLowerCase() === trimmedApp.toLowerCase()) ??
+          windows.find((win) => win.appName.toLowerCase() === trimmedApp.toLowerCase()) ??
+          windows.find((win) => win.appName.toLowerCase().includes(trimmedApp.toLowerCase()));
+        if (match === undefined) {
+          windows = yield* listWindowsCached(true);
+          match =
+            windows.find((win) => win.bundleId?.toLowerCase() === trimmedApp.toLowerCase()) ??
+            windows.find((win) => win.appName.toLowerCase() === trimmedApp.toLowerCase()) ??
+            windows.find((win) => win.appName.toLowerCase().includes(trimmedApp.toLowerCase()));
+        }
+        if (match === undefined) {
+          const denyReason = SurfacePolicy.checkHardDeny({
+            surface: "computer",
+            target: trimmedApp,
+            targetLabel: trimmedApp,
+          });
+          if (denyReason !== null) {
+            return yield* new ComputerControlError({
+              code: "policy-denied",
+              detail: denyReason,
+            });
+          }
+          return yield* new ComputerControlError({
+            code: "invalid-input",
+            detail: `No open window matched '${trimmedApp}'. Launch it with computer_app or target 'desktop' explicitly.`,
+          });
+        }
+        return { kind: "window", window: match };
+      }
+
+      const fallback = yield* resolveViewerWindow();
+      return fallback !== undefined ? { kind: "window", window: fallback } : { kind: "desktop" };
+    },
+  );
+
+  const resetCaptureBackoff = () => {
+    lastFrameHash = null;
+    unchangedFrameStreak = 0;
+  };
+
   // Subscriber-driven background capture loop: ONLY runs while a viewer watches `/api/surface-media/stream`.
+  // Keeps streaming during pausedByHandoff so the human can see the live screen they are taking over.
   const captureOneFrame = Effect.gen(function* () {
-    const host = yield* driver.status;
-    if (!(yield* driver.enabled) || !host.running) {
+    if (!(yield* driver.enabled)) {
       yield* mediaHub.publishStatus(COMPUTER_MEDIA_STREAM_ID, {
         state: "unavailable",
-        detail: host.failure ?? "Computer Use is not running.",
+        detail: "Computer Use is turned off. Enable it in Settings → Computer.",
       });
       return;
     }
-    if (controlState.pausedByHandoff) {
+    let host = yield* driver.status;
+    if (!host.running) {
+      yield* driver.acquire.pipe(Effect.ignore);
+      host = yield* driver.status;
+    }
+    if (!host.running) {
       yield* mediaHub.publishStatus(COMPUTER_MEDIA_STREAM_ID, {
-        state: "paused",
-        detail: controlState.handoffReason ?? "Paused for user handoff.",
-        ...(controlState.activeApp ? { activeApp: controlState.activeApp } : {}),
-        ...(controlState.activeWindowTitle
-          ? { activeWindowTitle: controlState.activeWindowTitle }
-          : {}),
+        state: "unavailable",
+        detail: host.failure ?? "Cua Driver is starting or not installed yet.",
       });
       return;
     }
 
-    const activeWindow = yield* resolveTargetWindow(
-      controlState.activeApp,
-      controlState.activeWindowId,
-    );
+    const activeWindow = yield* resolveViewerWindow();
     const frame = yield* withDriverClient(async (client) => {
       if (activeWindow !== undefined && activeWindow.pid !== undefined) {
         const state = await client.getWindowState({
@@ -831,12 +1077,13 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
         const img = state.images[0];
         if (!img?.dataBase64) return null;
         return {
-          bytes: Buffer.from(img.dataBase64, "base64"),
+          dataBase64: img.dataBase64,
           mimeType: img.mimeType || state.screenshotMimeType || "image/png",
-          width:
-            state.screenshotWidth ?? Math.max(1, Math.round(activeWindow.bounds?.width ?? 1280)),
-          height:
-            state.screenshotHeight ?? Math.max(1, Math.round(activeWindow.bounds?.height ?? 720)),
+          frameValid: state.screenshotFrameValid,
+          width: state.screenshotWidth,
+          height: state.screenshotHeight,
+          fallbackWidth: Math.max(1, Math.round(activeWindow.bounds?.width ?? 1280)),
+          fallbackHeight: Math.max(1, Math.round(activeWindow.bounds?.height ?? 720)),
           appName: state.appName ?? activeWindow.appName,
           windowTitle: state.windowTitle ?? activeWindow.title,
         };
@@ -845,10 +1092,13 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
       const img = desktop.images[0];
       if (!img?.dataBase64) return null;
       return {
-        bytes: Buffer.from(img.dataBase64, "base64"),
+        dataBase64: img.dataBase64,
         mimeType: img.mimeType || "image/png",
-        width: 1280,
-        height: 720,
+        frameValid: undefined as boolean | undefined,
+        width: undefined as number | undefined,
+        height: undefined as number | undefined,
+        fallbackWidth: 1280,
+        fallbackHeight: 720,
         appName: "Desktop",
         windowTitle: "Primary display",
       };
@@ -862,7 +1112,25 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
       return;
     }
 
-    if (frame.mimeType.includes("png") && detectSolidBlackPng(frame.bytes)) {
+    const frameHash = hashBase64Frame(frame.dataBase64);
+    if (frameHash === lastFrameHash) {
+      unchangedFrameStreak += 1;
+      return;
+    }
+    lastFrameHash = frameHash;
+    unchangedFrameStreak = 0;
+
+    const bytes = Buffer.from(frame.dataBase64, "base64");
+    const pngDims = frame.mimeType.includes("png") ? parsePngDimensions(bytes) : null;
+    const width = Math.max(1, frame.width ?? pngDims?.width ?? frame.fallbackWidth);
+    const height = Math.max(1, frame.height ?? pngDims?.height ?? frame.fallbackHeight);
+
+    if (
+      frame.frameValid === false ||
+      (frame.frameValid === undefined &&
+        frame.mimeType.includes("png") &&
+        detectSolidBlackPng(bytes))
+    ) {
       yield* mediaHub.publishStatus(COMPUTER_MEDIA_STREAM_ID, {
         state: "occluded",
         detail:
@@ -880,58 +1148,99 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
         surface: "computer",
         streamId: COMPUTER_MEDIA_STREAM_ID,
         codec: frame.mimeType.includes("jpeg") ? "jpeg" : "png",
-        width: Math.max(1, frame.width),
-        height: Math.max(1, frame.height),
-        maxFps: Math.round(1000 / CAPTURE_INTERVAL_MS),
+        width,
+        height,
+        maxFps: Math.round(1000 / CAPTURE_ACTIVE_INTERVAL_MS),
         mimeType: frame.mimeType,
       },
-      frame.bytes,
+      bytes,
     );
     yield* mediaHub.publishStatus(COMPUTER_MEDIA_STREAM_ID, {
-      state: "live",
+      state: controlState.pausedByHandoff ? "paused" : "live",
+      ...(controlState.pausedByHandoff && controlState.handoffReason
+        ? { detail: controlState.handoffReason }
+        : {}),
       activeApp: frame.appName,
       activeWindowTitle: frame.windowTitle,
     });
   });
 
-  const stopCaptureLoop = Effect.gen(function* () {
-    const running = captureFiber;
-    captureFiber = null;
-    if (running !== null) {
-      yield* Fiber.interrupt(running);
-    }
-  });
+  const captureLoop = Effect.forever(
+    Effect.gen(function* () {
+      yield* captureOneFrame;
+      const delayMs =
+        unchangedFrameStreak >= CAPTURE_IDLE_THRESHOLD
+          ? CAPTURE_IDLE_INTERVAL_MS
+          : CAPTURE_ACTIVE_INTERVAL_MS;
+      yield* Effect.sleep(`${delayMs} millis`);
+    }),
+  );
 
-  const ensureCaptureLoop = Effect.gen(function* () {
-    if (captureFiber !== null) return;
-    captureFiber = yield* captureOneFrame.pipe(
-      Effect.repeat(Schedule.spaced(`${CAPTURE_INTERVAL_MS} millis`)),
-      Effect.asVoid,
-      Effect.ignoreCause,
-      Effect.forkIn(workers),
-    );
-  });
+  const reconcileCaptureLoop = captureMutex.withPermits(1)(
+    Effect.gen(function* () {
+      const count = yield* mediaHub.subscriberCount(COMPUTER_MEDIA_STREAM_ID);
+      if (count > 0 && captureFiber === null) {
+        resetCaptureBackoff();
+        captureFiber = yield* captureLoop.pipe(
+          Effect.asVoid,
+          Effect.ignoreCause,
+          Effect.forkIn(workers),
+        );
+      } else if (count === 0 && captureFiber !== null) {
+        const running = captureFiber;
+        captureFiber = null;
+        resetCaptureBackoff();
+        yield* Fiber.interrupt(running).pipe(Effect.ignore);
+      }
+    }),
+  );
 
-  const unsubscribeMediaSubs = yield* mediaHub.onSubscribers(COMPUTER_MEDIA_STREAM_ID, (count) => {
-    void runForked(count > 0 ? ensureCaptureLoop : stopCaptureLoop);
+  const unsubscribeMediaSubs = yield* mediaHub.onSubscribers(COMPUTER_MEDIA_STREAM_ID, () => {
+    void runForked(reconcileCaptureLoop);
   });
   yield* Effect.addFinalizer(() =>
-    Effect.sync(unsubscribeMediaSubs).pipe(Effect.andThen(stopCaptureLoop)),
+    Effect.sync(unsubscribeMediaSubs).pipe(
+      Effect.andThen(
+        captureMutex.withPermits(1)(
+          Effect.gen(function* () {
+            const running = captureFiber;
+            captureFiber = null;
+            if (running !== null) {
+              yield* Fiber.interrupt(running).pipe(Effect.ignore);
+            }
+          }),
+        ),
+      ),
+    ),
   );
 
   // Forward human takeover input coming over `/api/surface-media/input` directly to Cua Driver.
   const unsubscribeInput = yield* mediaHub.registerInputHandler(
     COMPUTER_MEDIA_STREAM_ID,
     Effect.fn("ComputerControlService.handleHumanInput")(function* (event: ComputerInputEvent) {
+      if (event.kind === "pointerMove") {
+        const now = yield* Clock.currentTimeMillis;
+        if (now - lastPointerMoveAtMs < POINTER_MOVE_MIN_INTERVAL_MS) {
+          return;
+        }
+        lastPointerMoveAtMs = now;
+      }
+
       if (controlState.controller !== "you") {
         // Human input always wins! Automatically claim takeover and invalidate agent refs.
-        yield* Effect.promise(() => sessionControl.take("you")).pipe(Effect.ignore);
-        yield* updateControl({ controller: "you", pausedByHandoff: false }, true);
+        yield* updateControl(
+          {
+            controller: "you",
+            pausedByHandoff: false,
+            pausedBy: "user",
+            handoffReason: undefined,
+          },
+          true,
+        );
       }
-      const targetWindow = yield* resolveTargetWindow(
-        controlState.activeApp,
-        controlState.activeWindowId,
-      );
+      resetCaptureBackoff();
+
+      const targetWindow = yield* resolveViewerWindow();
       const targetPayload =
         targetWindow !== undefined && targetWindow.pid !== undefined
           ? { kind: "window", pid: targetWindow.pid, window_id: Number(targetWindow.windowId) }
@@ -961,7 +1270,7 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
               x: event.x,
               y: event.y,
               direction: event.deltaY >= 0 ? "down" : "up",
-              amount: Math.max(1, Math.min(20, Math.round(Math.abs(event.deltaY) / 40))),
+              amount: Math.max(1, Math.min(20, Math.round(Math.abs(event.deltaY) / 40) || 1)),
               delivery_mode: "foreground",
             });
             return;
@@ -995,9 +1304,19 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
   const takeSnapshot: ComputerControlService["Service"]["takeSnapshot"] = Effect.fn(
     "ComputerControlService.takeSnapshot",
   )(function* (caller, options) {
-    const win = yield* resolveTargetWindow(options.app, options.windowId);
-    const targetName = win?.bundleId ?? win?.appName ?? options.app ?? "desktop";
-    const targetLabel = win?.appName ?? options.app ?? "Desktop";
+    yield* assertAgentMayOperate(caller);
+
+    const resolved = yield* resolveTargetForAgent(options.app, options.windowId);
+    const win = resolved.kind === "window" ? resolved.window : undefined;
+    if (win !== undefined && win.pid === undefined) {
+      return yield* new ComputerControlError({
+        code: "unavailable",
+        detail: `Window '${win.appName}' does not expose a process ID for targeted capture.`,
+      });
+    }
+
+    const targetName = win !== undefined ? (win.bundleId ?? win.appName) : "desktop";
+    const targetLabel = win !== undefined ? win.appName : "Desktop";
 
     yield* ensurePolicyAndApproval(
       caller,
@@ -1005,9 +1324,21 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
       targetLabel,
       "view",
       `Inspect ${targetLabel}`,
+      win?.title,
     );
+    yield* assertAgentMayOperate(caller);
 
-    const generation = controlState.generation + 1;
+    const updatedControl = yield* updateControl(
+      {
+        activeThreadId: caller.threadId,
+        activeApp: targetLabel,
+        ...(win !== undefined
+          ? { activeWindowId: win.windowId, activeWindowTitle: win.title }
+          : { activeWindowId: undefined, activeWindowTitle: undefined }),
+      },
+      true,
+    );
+    const generation = updatedControl.generation;
     const includeImage = options.includeImage ?? true;
     const includeTree = options.includeTree ?? true;
     const maxElements = Math.min(200, Math.max(10, options.maxElements ?? 80));
@@ -1044,16 +1375,20 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
           ref,
           role: el.role,
           ...(el.label ? { label: el.label } : {}),
-          // Never expose password field contents back to models.
           ...(el.value && !el.isPassword ? { value: el.value } : {}),
           ...(el.enabled !== undefined ? { enabled: el.enabled } : {}),
         });
       }
-      elementRefs = nextRefs;
+      if (controlState.generation === generation) {
+        elementRefs = nextRefs;
+      }
 
-      const img = state.images[0];
+      const img = includeImage ? state.images[0] : undefined;
       let captureDiagnostic: ComputerCaptureDiagnostic = "ok";
       let diagnosticHint: string | undefined;
+      let width = state.screenshotWidth ?? Math.max(1, Math.round(win.bounds?.width ?? 1280));
+      let height = state.screenshotHeight ?? Math.max(1, Math.round(win.bounds?.height ?? 720));
+
       if (includeImage) {
         if (!img?.dataBase64) {
           captureDiagnostic = "unavailable";
@@ -1061,9 +1396,16 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
         } else {
           const bytes = Buffer.from(img.dataBase64, "base64");
           const mime = img.mimeType || state.screenshotMimeType || "image/png";
+          const pngDims = mime.includes("png") ? parsePngDimensions(bytes) : null;
+          if (state.screenshotWidth === undefined && pngDims !== null) {
+            width = pngDims.width;
+            height = pngDims.height;
+          }
           if (
             state.screenshotFrameValid === false ||
-            (mime.includes("png") && detectSolidBlackPng(bytes))
+            (state.screenshotFrameValid === undefined &&
+              mime.includes("png") &&
+              detectSolidBlackPng(bytes))
           ) {
             captureDiagnostic = "occluded_uncomposited";
             diagnosticHint =
@@ -1072,28 +1414,18 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
         }
       }
 
-      yield* updateControl(
-        {
-          activeThreadId: caller.threadId,
-          activeApp: state.appName ?? win.appName,
-          activeWindowId: win.windowId,
-          activeWindowTitle: state.windowTitle ?? win.title,
-        },
-        false,
-      );
-      controlState = { ...controlState, generation };
-
+      const treeMarkdown = truncateTreeMarkdown(state.treeMarkdown);
       return {
         target: targetName,
         appName: state.appName ?? win.appName,
         windowId: win.windowId,
         windowTitle: state.windowTitle ?? win.title,
         generation,
-        width: state.screenshotWidth ?? Math.max(1, Math.round(win.bounds?.width ?? 1280)),
-        height: state.screenshotHeight ?? Math.max(1, Math.round(win.bounds?.height ?? 720)),
+        width,
+        height,
         scaleFactor: state.screenshotScale ?? 1,
         elements,
-        ...(state.treeMarkdown ? { treeMarkdown: state.treeMarkdown } : {}),
+        ...(treeMarkdown !== undefined ? { treeMarkdown } : {}),
         captureDiagnostic,
         ...(diagnosticHint !== undefined ? { diagnosticHint } : {}),
         ...(img?.mimeType ? { mimeType: img.mimeType } : {}),
@@ -1102,22 +1434,33 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
       };
     }
 
-    // Fallback: primary desktop capture when no specific window matched.
     const desktop = yield* withDriverClient((client) =>
       client.getDesktopState({ maxImageDimension }),
     );
-    const img = desktop.images[0];
-    controlState = { ...controlState, generation };
+    const img = includeImage ? desktop.images[0] : undefined;
+    let width = maxImageDimension;
+    let height = Math.round((maxImageDimension * 9) / 16);
+    if (img?.dataBase64) {
+      const mime = img.mimeType || "image/png";
+      if (mime.includes("png")) {
+        const pngDims = parsePngDimensions(Buffer.from(img.dataBase64, "base64"));
+        if (pngDims !== null) {
+          width = pngDims.width;
+          height = pngDims.height;
+        }
+      }
+    }
+    const treeMarkdown = truncateTreeMarkdown(desktop.text);
     return {
       target: "desktop",
       appName: "Desktop",
       generation,
-      width: maxImageDimension,
-      height: Math.round((maxImageDimension * 9) / 16),
+      width,
+      height,
       scaleFactor: 1,
       elements: [],
-      ...(desktop.text ? { treeMarkdown: desktop.text } : {}),
-      captureDiagnostic: img?.dataBase64 ? "ok" : "unavailable",
+      ...(treeMarkdown !== undefined ? { treeMarkdown } : {}),
+      captureDiagnostic: !includeImage || img?.dataBase64 ? "ok" : "unavailable",
       ...(img?.mimeType ? { mimeType: img.mimeType } : {}),
       ...(img?.dataBase64 ? { imageBase64: img.dataBase64 } : {}),
       capturedAt: yield* nowIso,
@@ -1132,35 +1475,50 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
           detail: `Provide between 1 and ${MAX_BATCH_ACTIONS} actions per batch.`,
         });
       }
-      if (options.batchId !== undefined) {
-        const cached = idempotencyCache.get(options.batchId);
-        if (cached !== undefined) {
-          return { ...cached, replayedFromBatchId: true };
+      for (let i = 0; i < options.actions.length; i++) {
+        const action = options.actions[i]!;
+        if (
+          action.kind === "click" &&
+          action.ref === undefined &&
+          (action.x === undefined || action.y === undefined)
+        ) {
+          return yield* new ComputerControlError({
+            code: "invalid-input",
+            detail: `Action ${i} (click) requires either 'ref' or both 'x' and 'y'.`,
+          });
+        }
+        if (
+          action.kind === "wait" &&
+          (!Number.isFinite(action.ms) || action.ms < 0 || action.ms > MAX_WAIT_MS)
+        ) {
+          return yield* new ComputerControlError({
+            code: "invalid-input",
+            detail: `Action ${i} (wait) must specify ms between 0 and ${MAX_WAIT_MS}.`,
+          });
         }
       }
-      if (controlState.controller === "you") {
+
+      yield* assertAgentMayOperate(caller);
+
+      const resolved = yield* resolveTargetForAgent(options.app, options.windowId);
+      const win = resolved.kind === "window" ? resolved.window : undefined;
+      if (win !== undefined && win.pid === undefined) {
         return yield* new ComputerControlError({
-          code: "control-interrupted",
-          detail:
-            "The user currently has control of the computer. Wait until they hand control back.",
-        });
-      }
-      if (controlState.pausedByHandoff) {
-        return yield* new ComputerControlError({
-          code: "control-interrupted",
-          detail: "Computer control is paused for user handoff. Wait until the user resumes.",
+          code: "unavailable",
+          detail: `Window '${win.appName}' does not expose a process ID for targeted input.`,
         });
       }
 
-      const win = yield* resolveTargetWindow(options.app, options.windowId);
-      const targetName = win?.bundleId ?? win?.appName ?? options.app ?? "desktop";
-      const targetLabel = win?.appName ?? options.app ?? "Desktop";
+      const targetName = win !== undefined ? (win.bundleId ?? win.appName) : "desktop";
+      const targetLabel = win !== undefined ? win.appName : "Desktop";
+      const deliveryMode =
+        options.dispatch ?? (resolved.kind === "window" ? "background" : "foreground");
       const requiresFullTier =
+        resolved.kind === "desktop" ||
+        deliveryMode === "foreground" ||
         options.actions.some(
-          (action) =>
-            action.kind === "focus" ||
-            (action.kind === "key" && (action.modifiers?.length ?? 0) > 0),
-        ) || options.dispatch === "foreground";
+          (action) => action.kind === "key" && (action.modifiers?.length ?? 0) > 0,
+        );
       const tier: SurfaceAccessTier = requiresFullTier ? "full" : "act";
       const summary = options.actions.map((action) => action.kind).join(" → ");
 
@@ -1170,7 +1528,21 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
         targetLabel,
         tier,
         `${summary} in ${targetLabel}`,
+        win?.title,
       );
+
+      yield* assertAgentMayOperate(caller);
+
+      const cacheKey =
+        options.batchId !== undefined
+          ? `${caller.threadId ?? caller.provenance.kind}:${targetName}:${options.batchId}`
+          : undefined;
+      if (cacheKey !== undefined) {
+        const cached = idempotencyCache.get(cacheKey);
+        if (cached !== undefined) {
+          return { ...cached, replayedFromBatchId: true };
+        }
+      }
 
       yield* updateControl(
         {
@@ -1179,28 +1551,36 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
           activeApp: targetLabel,
           ...(win !== undefined
             ? { activeWindowId: win.windowId, activeWindowTitle: win.title }
-            : {}),
+            : { activeWindowId: undefined, activeWindowTitle: undefined }),
         },
         false,
       );
 
       const startGen = controlState.generation;
-      const deliveryMode = options.dispatch ?? (win !== undefined ? "background" : "foreground");
       const targetPayload =
         win !== undefined && win.pid !== undefined
           ? { kind: "window", pid: win.pid, window_id: Number(win.windowId) }
           : { kind: "desktop", display_id: "primary" };
+
+      const validateWindowPoint = (x: number, y: number): string | null => {
+        if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) {
+          return `Invalid coordinates (${x}, ${y}).`;
+        }
+        if (win?.bounds !== undefined && (x > win.bounds.width + 2 || y > win.bounds.height + 2)) {
+          return `Coordinates (${x}, ${y}) are outside ${win.appName}'s window bounds (${win.bounds.width}x${win.bounds.height}).`;
+        }
+        return null;
+      };
 
       let completedCount = 0;
       let failedIndex: number | undefined;
       let errorDetail: string | undefined;
 
       for (let i = 0; i < options.actions.length; i++) {
-        const liveControl = controlState;
-        if (liveControl.controller === "you" || liveControl.generation !== startGen) {
+        const preErr = checkAgentMayOperateSync(caller, startGen);
+        if (preErr !== null) {
           failedIndex = i;
-          errorDetail =
-            "Interrupted because control changed mid-batch. Take a fresh snapshot before continuing.";
+          errorDetail = preErr.detail;
           break;
         }
         const action = options.actions[i]!;
@@ -1210,7 +1590,6 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
           continue;
         }
 
-        // Validate generation-bound AX element ref when supplied.
         const actionRef = "ref" in action ? action.ref : undefined;
         let resolvedElementIndex: number | undefined;
         if (actionRef !== undefined) {
@@ -1220,87 +1599,112 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
             errorDetail = `Element ref ${actionRef} is stale or unknown (current generation ${startGen}). Call computer_snapshot first.`;
             break;
           }
+          if (win !== undefined && entry.windowId !== win.windowId) {
+            failedIndex = i;
+            errorDetail = `Element ref ${actionRef} belongs to another window, not ${win.appName}. Call computer_snapshot first.`;
+            break;
+          }
           resolvedElementIndex = entry.elementIndex;
+        } else if (action.kind === "click" && action.x !== undefined && action.y !== undefined) {
+          const boundsErr = validateWindowPoint(action.x, action.y);
+          if (boundsErr !== null) {
+            failedIndex = i;
+            errorDetail = boundsErr;
+            break;
+          }
+        } else if (action.kind === "move") {
+          const boundsErr = validateWindowPoint(action.x, action.y);
+          if (boundsErr !== null) {
+            failedIndex = i;
+            errorDetail = boundsErr;
+            break;
+          }
+        } else if (action.kind === "drag") {
+          const fromErr = validateWindowPoint(action.fromX, action.fromY);
+          const toErr = validateWindowPoint(action.toX, action.toY);
+          if (fromErr !== null || toErr !== null) {
+            failedIndex = i;
+            errorDetail = fromErr ?? toErr ?? "Invalid drag coordinates.";
+            break;
+          }
         }
 
-        const stepResult = yield* withDriverClient(async (client) => {
-          switch (action.kind) {
-            case "click":
-              return client.callTool("click", {
-                target: targetPayload,
-                ...(resolvedElementIndex !== undefined
-                  ? { element_index: resolvedElementIndex }
-                  : { x: action.x ?? 0, y: action.y ?? 0 }),
-                button: action.button ?? "left",
-                count: action.clicks ?? 1,
-                delivery_mode: deliveryMode,
-              });
-            case "move":
-              return client.callTool("move_cursor", {
-                target: targetPayload,
-                x: action.x,
-                y: action.y,
-              });
-            case "drag":
-              return client.callTool("drag", {
-                target: targetPayload,
-                from_x: action.fromX,
-                from_y: action.fromY,
-                to_x: action.toX,
-                to_y: action.toY,
-              });
-            case "type": {
-              if (resolvedElementIndex !== undefined) {
-                const focusClick = await client.callTool("click", {
+        const stepResult = yield* withDriverClientChecked(
+          async (client) => {
+            switch (action.kind) {
+              case "click":
+                return client.callTool("click", {
                   target: targetPayload,
-                  element_index: resolvedElementIndex,
+                  ...(resolvedElementIndex !== undefined
+                    ? { element_index: resolvedElementIndex }
+                    : { x: action.x!, y: action.y! }),
+                  button: action.button ?? "left",
+                  count: action.clicks ?? 1,
                   delivery_mode: deliveryMode,
                 });
-                if (focusClick.isError) return focusClick;
+              case "move":
+                return client.callTool("move_cursor", {
+                  target: targetPayload,
+                  x: action.x,
+                  y: action.y,
+                });
+              case "drag":
+                return client.callTool("drag", {
+                  target: targetPayload,
+                  from_x: action.fromX,
+                  from_y: action.fromY,
+                  to_x: action.toX,
+                  to_y: action.toY,
+                });
+              case "type": {
+                if (resolvedElementIndex !== undefined) {
+                  const focusClick = await client.callTool("click", {
+                    target: targetPayload,
+                    element_index: resolvedElementIndex,
+                    delivery_mode: deliveryMode,
+                  });
+                  if (focusClick.isError) return focusClick;
+                }
+                const typed = await client.callTool("type_text", {
+                  target: targetPayload,
+                  text: action.text,
+                });
+                if (!typed.isError && action.submit) {
+                  return client.callTool("press_key", {
+                    target: targetPayload,
+                    key: "Return",
+                  });
+                }
+                return typed;
               }
-              const typed = await client.callTool("type_text", {
-                target: targetPayload,
-                text: action.text,
-              });
-              if (!typed.isError && action.submit) {
+              case "key":
+                if (action.modifiers && action.modifiers.length > 0) {
+                  return client.callTool("hotkey", {
+                    target: targetPayload,
+                    keys: [...action.modifiers, action.key],
+                  });
+                }
                 return client.callTool("press_key", {
                   target: targetPayload,
-                  key: "Return",
+                  key: action.key,
                 });
-              }
-              return typed;
-            }
-            case "key":
-              if (action.modifiers && action.modifiers.length > 0) {
-                return client.callTool("hotkey", {
+              case "scroll":
+                return client.callTool("scroll", {
                   target: targetPayload,
-                  keys: [...action.modifiers, action.key],
+                  x: action.x ?? 400,
+                  y: action.y ?? 400,
+                  direction: action.deltaY >= 0 ? "down" : "up",
+                  amount: Math.max(1, Math.min(20, Math.round(Math.abs(action.deltaY) / 40) || 3)),
+                  delivery_mode: deliveryMode,
                 });
-              }
-              return client.callTool("press_key", {
-                target: targetPayload,
-                key: action.key,
-              });
-            case "scroll":
-              return client.callTool("scroll", {
-                target: targetPayload,
-                x: action.x ?? 400,
-                y: action.y ?? 400,
-                direction: action.deltaY >= 0 ? "down" : "up",
-                amount: Math.max(1, Math.min(20, Math.round(Math.abs(action.deltaY) / 40) || 3)),
-                delivery_mode: deliveryMode,
-              });
-            case "focus":
-              return client.callTool("focus_window", {
-                ...(action.windowId ? { window_id: Number(action.windowId) } : {}),
-                ...(action.app ? { app_name: action.app } : {}),
-              });
-          }
-        }).pipe(Effect.result);
+            }
+          },
+          () => checkAgentMayOperateSync(caller, startGen),
+        ).pipe(Effect.result);
 
         if (stepResult._tag === "Failure") {
           failedIndex = i;
-          errorDetail = stepResult.failure.message;
+          errorDetail = stepResult.failure.detail;
           break;
         }
         const toolErr = extractToolResultError(stepResult.success);
@@ -1311,6 +1715,8 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
         }
         completedCount += 1;
       }
+
+      resetCaptureBackoff();
 
       const journalEntry = yield* policy.recordJournal({
         ...(caller.threadId !== undefined ? { threadId: caller.threadId } : {}),
@@ -1326,34 +1732,22 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
       });
       yield* PubSub.publish(eventsPubSub, { type: "journalEntry", entry: journalEntry });
 
-      const afterSnapshot =
-        failedIndex === undefined && options.snapshotAfter
-          ? yield* takeSnapshot(caller, {
-              app: options.app ?? win?.appName,
-              windowId: options.windowId ?? win?.windowId,
-              includeImage: true,
-              includeTree: true,
-            }).pipe(Effect.orElseSucceed(() => undefined))
-          : undefined;
-
       const output: ComputerActOutput = {
         ok: failedIndex === undefined,
         completedCount,
         ...(failedIndex !== undefined ? { failedIndex } : {}),
         ...(errorDetail !== undefined ? { error: errorDetail } : {}),
         generation: controlState.generation,
-        ...(afterSnapshot !== undefined ? { snapshot: afterSnapshot } : {}),
       };
 
-      if (options.batchId !== undefined && output.ok) {
+      if (cacheKey !== undefined && output.ok) {
         if (idempotencyCache.size >= MAX_IDEMPOTENCY_ENTRIES) {
           const oldest = idempotencyCache.keys().next().value;
           if (oldest !== undefined) idempotencyCache.delete(oldest);
         }
-        idempotencyCache.set(options.batchId, output);
+        idempotencyCache.set(cacheKey, output);
       }
 
-      yield* publishSnapshot;
       return output;
     },
   );
@@ -1362,7 +1756,10 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
     "ComputerControlService.appOperation",
   )(function* (caller, options) {
     if (options.action === "list") {
-      const [apps, windows] = yield* Effect.all([listAppsCached(true), listWindowsCached(true)]);
+      const allWindows = yield* listWindowsCached(true);
+      const allApps = yield* listAppsCached(true, allWindows);
+      const windows = allWindows.filter((win) => !isHardDeniedWindow(win));
+      const apps = allApps.filter((app) => !isHardDeniedApp(app));
       return {
         ok: true,
         detail: `Found ${apps.length} apps and ${windows.length} open windows.`,
@@ -1371,21 +1768,83 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
       };
     }
 
-    const appName = options.app?.trim() ?? options.windowId?.trim();
-    if (!appName) {
+    yield* assertAgentMayOperate(caller);
+
+    const trimmedWindowId = options.windowId?.trim();
+    const trimmedApp = options.app?.trim();
+    if (!trimmedApp && !trimmedWindowId) {
       return yield* new ComputerControlError({
         code: "invalid-input",
         detail: `Specify an app name or windowId for ${options.action}.`,
       });
     }
 
+    let resolvedTarget = trimmedApp ?? "";
+    let resolvedLabel = trimmedApp ?? "";
+    let resolvedWindowTitle: string | undefined;
+    let resolvedWindow: ComputerWindow | undefined;
+
+    if (trimmedWindowId) {
+      const windows = yield* listWindowsCached(true);
+      const match = windows.find((win) => win.windowId === trimmedWindowId);
+      if (match === undefined) {
+        return yield* new ComputerControlError({
+          code: "invalid-input",
+          detail: `Window '${trimmedWindowId}' was not found. Call computer_status to list open windows.`,
+        });
+      }
+      if (trimmedApp && !windowMatchesAppHint(match, trimmedApp)) {
+        return yield* new ComputerControlError({
+          code: "invalid-input",
+          detail: `Window '${trimmedWindowId}' belongs to ${match.appName}, not '${trimmedApp}'.`,
+        });
+      }
+      resolvedWindow = match;
+      resolvedTarget = match.bundleId ?? match.appName;
+      resolvedLabel = match.appName;
+      resolvedWindowTitle = match.title;
+    } else if (trimmedApp) {
+      const rawDeny = SurfacePolicy.checkHardDeny({
+        surface: "computer",
+        target: trimmedApp,
+        targetLabel: trimmedApp,
+      });
+      if (rawDeny !== null) {
+        return yield* new ComputerControlError({
+          code: "policy-denied",
+          detail: rawDeny,
+        });
+      }
+      const windows = yield* listWindowsCached(false);
+      const matchedWin = windows.find((win) => windowMatchesAppHint(win, trimmedApp));
+      if (matchedWin !== undefined) {
+        resolvedWindow = matchedWin;
+        resolvedTarget = matchedWin.bundleId ?? matchedWin.appName;
+        resolvedLabel = matchedWin.appName;
+        resolvedWindowTitle = matchedWin.title;
+      } else {
+        const apps = yield* listAppsCached(false, windows);
+        const lower = trimmedApp.toLowerCase();
+        const matchedApp = apps.find(
+          (app) => app.bundleId?.toLowerCase() === lower || app.name.toLowerCase() === lower,
+        );
+        if (matchedApp !== undefined) {
+          resolvedTarget = matchedApp.bundleId ?? matchedApp.name;
+          resolvedLabel = matchedApp.name;
+        }
+      }
+    }
+
     const grantId = yield* ensurePolicyAndApproval(
       caller,
-      appName,
-      appName,
+      resolvedTarget,
+      resolvedLabel,
       "full",
-      `${options.action} ${appName}`,
+      `${options.action} ${resolvedLabel}`,
+      resolvedWindowTitle,
     );
+
+    yield* assertAgentMayOperate(caller);
 
     const toolName =
       options.action === "launch"
@@ -1393,11 +1852,13 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
         : options.action === "focus"
           ? "focus_window"
           : "quit_app";
-    const result = yield* withDriverClient((client) =>
-      client.callTool(toolName, {
-        ...(options.app ? { app_name: options.app, name: options.app } : {}),
-        ...(options.windowId ? { window_id: Number(options.windowId) } : {}),
-      }),
+    const result = yield* withDriverClientChecked(
+      (client) =>
+        client.callTool(toolName, {
+          ...(resolvedLabel ? { app_name: resolvedLabel, name: resolvedLabel } : {}),
+          ...(resolvedWindow !== undefined ? { window_id: Number(resolvedWindow.windowId) } : {}),
+        }),
+      () => checkAgentMayOperateSync(caller),
     );
     const toolErr = extractToolResultError(result);
     const ok = toolErr === null;
@@ -1405,10 +1866,10 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
     const entry = yield* policy.recordJournal({
       ...(caller.threadId !== undefined ? { threadId: caller.threadId } : {}),
       surface: "computer",
-      target: appName,
-      targetLabel: appName,
+      target: resolvedTarget,
+      targetLabel: resolvedLabel,
       tool: "computer_app",
-      summary: `${options.action} ${appName}`,
+      summary: `${options.action} ${resolvedLabel}`,
       tier: "full",
       ...(grantId !== undefined ? { grantId } : {}),
       ok,
@@ -1417,11 +1878,11 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
     yield* PubSub.publish(eventsPubSub, { type: "journalEntry", entry });
     cachedWindows = null;
     cachedApps = null;
-    yield* publishSnapshot;
+    resetCaptureBackoff();
 
     return {
       ok,
-      detail: toolErr ?? `${options.action} succeeded for ${appName}.`,
+      detail: toolErr ?? `${options.action} succeeded for ${resolvedLabel}.`,
     };
   });
 
@@ -1431,29 +1892,12 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
     if (options.action === "status") {
       return controlState;
     }
-    if (options.action === "resume") {
-      const deferred = handoffResumeDeferred;
-      handoffResumeDeferred = null;
-      if (deferred !== null) {
-        yield* Deferred.succeed(deferred, undefined);
-      }
-      return yield* updateControl(
-        {
-          controller: "agent",
-          pausedByHandoff: false,
-          handoffReason: undefined,
-          activeThreadId: caller.threadId,
-        },
-        true,
-      );
-    }
 
-    // Pause and yield to the user (e.g. login / 2FA / CAPTCHA).
-    handoffResumeDeferred = yield* Deferred.make<void>();
     return yield* updateControl(
       {
         controller: "you",
         pausedByHandoff: true,
+        pausedBy: "agent",
         handoffReason: options.reason ?? "The agent paused and asked you to take over.",
         activeThreadId: caller.threadId,
       },
@@ -1466,50 +1910,60 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
   )(function* (input) {
     switch (input.action) {
       case "take":
-        yield* Effect.promise(() => sessionControl.take("you")).pipe(Effect.ignore);
-        yield* updateControl({ controller: "you", pausedByHandoff: false }, true);
-        break;
-      case "release":
-      case "resume": {
-        yield* Effect.promise(() => sessionControl.release("you")).pipe(Effect.ignore);
-        const deferred = handoffResumeDeferred;
-        handoffResumeDeferred = null;
-        if (deferred !== null) yield* Deferred.succeed(deferred, undefined);
         yield* updateControl(
-          { controller: "unclaimed", pausedByHandoff: false, handoffReason: undefined },
+          {
+            controller: "you",
+            pausedByHandoff: false,
+            pausedBy: "user",
+            handoffReason: undefined,
+          },
           true,
         );
         break;
-      }
+      case "release":
+      case "resume":
+        yield* updateControl(
+          {
+            controller: "unclaimed",
+            pausedByHandoff: false,
+            pausedBy: undefined,
+            handoffReason: undefined,
+            activeThreadId: undefined,
+          },
+          true,
+        );
+        break;
       case "pause":
-        yield* Effect.promise(() => sessionControl.take("you")).pipe(Effect.ignore);
         yield* updateControl(
           {
             controller: "you",
             pausedByHandoff: true,
+            pausedBy: "user",
             handoffReason: input.reason ?? "Paused by user.",
           },
           true,
         );
         break;
       case "stop": {
-        yield* Effect.promise(() => sessionControl.take("you")).pipe(Effect.ignore);
-        // Deny all pending approvals immediately on global Stop.
         for (const pending of pendingApprovals.values()) {
           yield* Deferred.succeed(pending.deferred, "deny");
         }
         pendingApprovals.clear();
+        yield* publishApprovals;
         yield* updateControl(
           {
             controller: "you",
             pausedByHandoff: true,
+            pausedBy: "user",
             handoffReason: input.reason ?? "Stopped by user.",
+            activeThreadId: undefined,
           },
           true,
         );
         break;
       }
     }
+    resetCaptureBackoff();
     return yield* buildSnapshotState();
   });
 
@@ -1526,19 +1980,26 @@ export const make = Effect.fn("ComputerControlService.make")(function* (
     yield* Deferred.succeed(entry.deferred, input.decision);
   });
 
+  const eventsStream: Stream.Stream<ComputerEvent> = Stream.unwrap(
+    Effect.gen(function* () {
+      const subscription = yield* PubSub.subscribe(eventsPubSub);
+      const initial = yield* buildSnapshotState();
+      return Stream.concat(
+        Stream.succeed<ComputerEvent>({ type: "snapshot", snapshot: initial }),
+        Stream.fromSubscription(subscription),
+      );
+    }),
+  );
+
   return ComputerControlService.of({
     snapshotState: buildSnapshotState(),
-    events: Stream.concat(
-      Stream.fromEffect(
-        buildSnapshotState().pipe(
-          Effect.map((snapshot): ComputerEvent => ({ type: "snapshot", snapshot })),
-        ),
-      ),
-      Stream.fromPubSub(eventsPubSub),
-    ),
+    events: eventsStream,
     installDriver: Effect.fn("ComputerControlService.installDriver")(function* (options) {
+      if (options?.reinstall === true) {
+        yield* invalidatePooledDriver;
+      }
       const host = yield* driver.ensureInstalled(options);
-      yield* publishSnapshot;
+      yield* publishHost;
       return host;
     }),
     listApps: listAppsCached(false),

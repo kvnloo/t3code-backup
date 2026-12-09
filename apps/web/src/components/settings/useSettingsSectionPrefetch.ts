@@ -2,6 +2,7 @@ import { RegistryContext } from "@effect/atom-react";
 import { useRouter } from "@tanstack/react-router";
 import { useContext } from "react";
 
+import { computerEnvironment } from "../../state/computer";
 import { peerLinkEnvironment, usePeerLinkHosts } from "../../state/peerLinks";
 import { serverEnvironment } from "../../state/server";
 import { sourceControlEnvironment } from "../../state/sourceControl";
@@ -31,6 +32,10 @@ export function useSettingsSectionPrefetch() {
         const input = { environmentId: entry.environmentId, input: {} };
         registry.mount(serverEnvironment.scheduledTasksLive(input))();
       }
+    }
+    if (to === "/settings/computer" && environment?.connection.phase === "connected") {
+      const input = { environmentId: environment.environmentId, input: {} };
+      registry.mount(computerEnvironment.status(input))();
     }
     if (to === "/settings/connections") {
       for (const host of peerLinkHosts) {
