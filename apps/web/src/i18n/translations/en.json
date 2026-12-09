@@ -22883,6 +22883,5 @@
   "5343a6d5a58c9fee": "Open active subagents and linked pull requests first. Otherwise, open Changes for edits to at least 3 files or 50 lines.",
   "03f05e395eb0ecad": "proactive automatically open subagents agents diff pull request pr right panel agent completion",
   "94f50e8b010fc2a3": ["Search ", ["scope"], "s"],
-  "8339fc19b56baaaa": ["Search ", ["scope"], "s…"],
-  "5f409011b22ab0f1": [["count"], " more, keep typing to narrow."]
+  "8339fc19b56baaaa": ["Search ", ["scope"], "s…"]
 }

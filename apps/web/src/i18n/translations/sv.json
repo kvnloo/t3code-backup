@@ -23018,6 +23018,5 @@
   "5343a6d5a58c9fee": "Öppna aktiva subagenter och länkade pull requests först. Annars öppnas Ändringar för redigeringar av minst 3 filer eller 50 rader.",
   "03f05e395eb0ecad": "proaktiv öppna automatiskt subagenter agenter diff pull request pr högerpanel agent slutförd",
   "94f50e8b010fc2a3": ["Search ", ["scope"], "s"],
-  "8339fc19b56baaaa": ["Search ", ["scope"], "s…"],
-  "5f409011b22ab0f1": [["count"], " more, keep typing to narrow."]
+  "8339fc19b56baaaa": ["Search ", ["scope"], "s…"]
 }
