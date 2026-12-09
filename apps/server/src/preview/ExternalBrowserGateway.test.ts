@@ -182,7 +182,7 @@ describe("ExternalBrowserGateway", () => {
         yield* extension.sendPointer(PreviewTabId.make("ext:unwatched"));
         yield* extension.sendPointer(tabId);
         yield* extension.sendFrame(tabId);
-        yield* extension.send({ type: "state", paused: false, tabs: [], pendingApprovals: [] });
+        yield* extension.send({ type: "state", paused: true, tabs: [], pendingApprovals: [] });
         expect(pointerTabs(yield* Fiber.join(watcher))).toEqual([tabId]);
         expect(pointerTabs(yield* Fiber.join(bystander))).toEqual([]);
         expect((yield* Fiber.join(mediaFiber)).length).toBe(2);

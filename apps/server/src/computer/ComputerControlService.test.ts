@@ -9,10 +9,12 @@ import {
   make as makeSurfaceMediaHub,
 } from "../surface/SurfaceMediaHub.ts";
 import {
+  checkDesktopTargetSafe,
   detectSolidBlackPng,
   filterUserFacingApps,
   isLikelyBrowserAppName,
   parsePngDimensions,
+  setWindowStackMeta,
 } from "./ComputerControlService.ts";
 import {
   SURFACE_MEDIA_ENVELOPE_HEADER_BYTES,
@@ -350,6 +352,76 @@ describe("SurfaceMediaHub framing & config transitions", () => {
         }),
       ),
   );
+});
+
+describe("checkDesktopTargetSafe", () => {
+  it("picks highest-zIndex normal-layer window (ignoring menu bar overlays) and blocks protected pointer hits", () => {
+    const t3 = setWindowStackMeta(
+      {
+        windowId: "1",
+        appName: "T3 Code (Beta)",
+        title: "T3 Code",
+        bounds: { x: 0, y: 0, width: 800, height: 600 },
+        focused: true,
+      },
+      { zIndex: 50n, isOnScreen: true, layer: 0 },
+    );
+    const menuBar = setWindowStackMeta(
+      {
+        windowId: "2",
+        appName: "Control Center",
+        title: "Menu Bar",
+        bounds: { x: 0, y: 0, width: 1440, height: 24 },
+        focused: false,
+      },
+      { zIndex: 999n, isOnScreen: true, layer: 25 },
+    );
+    const app = setWindowStackMeta(
+      {
+        windowId: "3",
+        appName: "OpenSCAD",
+        title: "design.scad",
+        bounds: { x: 850, y: 50, width: 600, height: 500 },
+        focused: false,
+      },
+      { zIndex: 10n, isOnScreen: true, layer: 0 },
+    );
+
+    // T3 Code is frontmost on layer 0 even though Control Center has higher zIndex on layer 25.
+    expect(checkDesktopTargetSafe([app, t3, menuBar])).not.toBeNull();
+
+    // When OpenSCAD is frontmost on layer 0, clicking inside OpenSCAD is safe, but clicking T3 Code is blocked.
+    const appFront = setWindowStackMeta(
+      { ...app, focused: true },
+      { zIndex: 80n, isOnScreen: true, layer: 0 },
+    );
+    expect(checkDesktopTargetSafe([appFront, t3, menuBar], [{ x: 1000, y: 200 }])).toBeNull();
+    expect(checkDesktopTargetSafe([appFront, t3, menuBar], [{ x: 200, y: 200 }])).not.toBeNull();
+  });
+
+  it("fails closed when stacking order is incomplete while a protected window is visible", () => {
+    const t3MissingZ = setWindowStackMeta(
+      {
+        windowId: "1",
+        appName: "1Password",
+        title: "Vault",
+        bounds: { x: 0, y: 0, width: 600, height: 400 },
+        focused: false,
+      },
+      { zIndex: null, isOnScreen: true, layer: 0 },
+    );
+    const appWithZ = setWindowStackMeta(
+      {
+        windowId: "2",
+        appName: "OpenSCAD",
+        title: "design.scad",
+        bounds: { x: 700, y: 0, width: 600, height: 400 },
+        focused: true,
+      },
+      { zIndex: 10n, isOnScreen: true, layer: 0 },
+    );
+    expect(checkDesktopTargetSafe([appWithZ, t3MissingZ])).not.toBeNull();
+  });
 });
 
 describe("ComputerControlService helpers", () => {

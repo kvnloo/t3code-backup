@@ -381,10 +381,14 @@ const make = Effect.gen(function* ExternalBrowserGatewayMake() {
     } satisfies ExternalBrowserStateSnapshot;
   });
 
+  let lastPublishedSnapshotJson: string | null = null;
   const publishSnapshot = buildSnapshot.pipe(
-    Effect.flatMap((snapshot) =>
-      PubSub.publish(eventsPubSub, { type: "snapshot", snapshot }).pipe(Effect.asVoid),
-    ),
+    Effect.flatMap((snapshot) => {
+      const encoded = JSON.stringify(snapshot);
+      if (encoded === lastPublishedSnapshotJson) return Effect.void;
+      lastPublishedSnapshotJson = encoded;
+      return PubSub.publish(eventsPubSub, { type: "snapshot", snapshot }).pipe(Effect.asVoid);
+    }),
   );
 
   // Persist and publish any binding written through the broker (e.g. from preview_open).

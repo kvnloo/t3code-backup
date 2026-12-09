@@ -6,7 +6,7 @@ import {
 } from "@t3tools/contracts";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { useGT } from "gt-react";
-import { CheckIcon, HandIcon, MonitorIcon, PlayIcon, SquareIcon, XIcon } from "lucide-react";
+import { CheckIcon, MonitorIcon, PlayIcon, XIcon } from "lucide-react";
 import { useState } from "react";
 
 import { computerEnvironment, useComputerSnapshot } from "~/state/computer";
@@ -17,7 +17,7 @@ import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
 
-/** Compact thread-level control & approval bar shown whenever Computer Use is active or awaiting approval. */
+/** Shown above the composer only when an agent needs your approval or explicitly hands off to you. */
 export function ComputerThreadBanner({
   environmentId,
   threadId,
@@ -43,18 +43,17 @@ export function ComputerThreadBanner({
     (item) => item.threadId === undefined || item.threadId === threadId,
   );
   const control = snapshot.control;
-  const userHoldsControl = control.controller === "you" || control.pausedByHandoff;
-  const activeHere =
-    (userHoldsControl &&
-      (control.activeThreadId === undefined || control.activeThreadId === threadId)) ||
-    (control.activeThreadId === threadId && control.controller === "agent");
+  const agentHandoffHere =
+    control.pausedByHandoff &&
+    control.pausedBy === "agent" &&
+    (control.activeThreadId === undefined || control.activeThreadId === threadId);
 
-  if (approvals.length === 0 && !activeHere) return null;
+  if (approvals.length === 0 && !agentHandoffHere) return null;
 
-  const handleControl = async (action: "take" | "release" | "stop") => {
+  const handleRelease = async () => {
     if (busyControl) return;
     setBusyControl(true);
-    const result = await controlComputer({ environmentId, input: { action } });
+    const result = await controlComputer({ environmentId, input: { action: "release" } });
     setBusyControl(false);
     if (result._tag === "Failure") {
       toastManager.add({
@@ -126,58 +125,31 @@ export function ComputerThreadBanner({
         </div>
       ))}
 
-      {activeHere ? (
+      {agentHandoffHere ? (
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            <Badge size="sm" variant={userHoldsControl ? "warning" : "info"}>
-              {control.pausedByHandoff
-                ? gt`Your turn`
-                : control.controller === "you"
-                  ? gt`You're in control`
-                  : gt`Using computer`}
+            <Badge size="sm" variant="warning">
+              {gt`Your turn`}
             </Badge>
             <span className="truncate text-xs text-muted-foreground">
-              {control.pausedByHandoff
-                ? (control.handoffReason ?? gt`Paused for handoff`)
-                : (control.activeApp ?? gt`Desktop`)}
+              {control.handoffReason ?? gt`Paused for handoff`}
             </span>
           </div>
           <div className="flex items-center gap-1.5">
             {onOpenComputerPanel ? (
               <Button size="xs" variant="ghost" onClick={onOpenComputerPanel}>
                 <MonitorIcon className="size-3.5" />
-                <span>{gt`Watch`}</span>
+                <span>{gt`Open`}</span>
               </Button>
             ) : null}
-            {userHoldsControl ? (
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={!canOperate || busyControl}
-                onClick={() => void handleControl("release")}
-              >
-                <PlayIcon className="size-3.5" />
-                <span>{gt`Hand back`}</span>
-              </Button>
-            ) : (
-              <Button
-                size="xs"
-                variant="outline"
-                disabled={!canOperate || busyControl}
-                onClick={() => void handleControl("take")}
-              >
-                <HandIcon className="size-3.5" />
-                <span>{gt`Take control`}</span>
-              </Button>
-            )}
             <Button
               size="xs"
-              variant="destructive-outline"
+              variant="outline"
               disabled={!canOperate || busyControl}
-              onClick={() => void handleControl("stop")}
+              onClick={() => void handleRelease()}
             >
-              <SquareIcon className="size-3.5" />
-              <span>{gt`Stop`}</span>
+              <PlayIcon className="size-3.5" />
+              <span>{gt`Hand back`}</span>
             </Button>
           </div>
         </div>

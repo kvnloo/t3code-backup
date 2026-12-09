@@ -10,12 +10,9 @@ import { useGT } from "gt-react";
 import {
   CheckIcon,
   DownloadIcon,
-  HandIcon,
-  PlayIcon,
   RefreshCwIcon,
   RotateCwIcon,
   ShieldAlertIcon,
-  SquareIcon,
   XIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -171,7 +168,6 @@ export function ComputerSettingsPanel() {
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
 
   const installDriver = useAtomCommand(computerEnvironment.install, { reportFailure: false });
-  const controlComputer = useAtomCommand(computerEnvironment.control, { reportFailure: false });
   const resolveApproval = useAtomCommand(computerEnvironment.resolveApproval, {
     reportFailure: false,
   });
@@ -183,13 +179,11 @@ export function ComputerSettingsPanel() {
     readonly accessibility: boolean | null;
   }>({ screenRecording: null, accessibility: null });
   const [busyInstall, setBusyInstall] = useState(false);
-  const [busyControl, setBusyControl] = useState(false);
   const [busyApprovalId, setBusyApprovalId] = useState<string | null>(null);
 
   const enabled = settings.enableCua;
   const allowRemote = settings.allowRemoteComputerControl;
   const host = snapshot?.host;
-  const control = snapshot?.control;
   const pendingApprovals = snapshot?.pendingApprovals ?? [];
   const grants = snapshot?.grants ?? [];
   const recentJournal = snapshot?.recentJournal ?? [];
@@ -294,20 +288,6 @@ export function ComputerSettingsPanel() {
     );
   };
 
-  const handleControl = async (action: "take" | "release" | "stop") => {
-    if (environmentId === null || busyControl) return;
-    setBusyControl(true);
-    const result = await controlComputer({ environmentId, input: { action } });
-    setBusyControl(false);
-    if (result._tag === "Failure") {
-      toastManager.add({
-        type: "error",
-        title: gt`Could not update computer control`,
-        description: String(squashAtomCommandFailure(result)),
-      });
-    }
-  };
-
   const handleApproval = async (approvalId: string, decision: ComputerApprovalDecision) => {
     if (environmentId === null || busyApprovalId !== null) return;
     setBusyApprovalId(approvalId);
@@ -321,10 +301,6 @@ export function ComputerSettingsPanel() {
       });
     }
   };
-
-  const activeTargetLabel = control?.activeApp
-    ? `${control.activeApp}${control.activeWindowTitle ? ` (${control.activeWindowTitle})` : ""}`
-    : null;
 
   return (
     <SettingsPageContainer>
@@ -517,66 +493,6 @@ export function ComputerSettingsPanel() {
               }
             />
           ))}
-        </SettingsSection>
-      ) : null}
-
-      {enabled ? (
-        <SettingsSection
-          title={gt`Live control`}
-          description={gt`You always have priority. Take control anytime to step in.`}
-        >
-          <SettingsRow
-            title={
-              control?.pausedByHandoff
-                ? gt`Your turn`
-                : control?.controller === "agent"
-                  ? gt`Agent driving`
-                  : control?.controller === "you"
-                    ? gt`You're in control`
-                    : gt`Idle`
-            }
-            description={
-              control?.pausedByHandoff
-                ? (control.handoffReason ?? gt`Paused for handoff.`)
-                : activeTargetLabel
-                  ? gt`Active: ${{ target: activeTargetLabel }}`
-                  : gt`No app is being controlled right now.`
-            }
-            control={
-              <div className="flex items-center gap-1.5">
-                {control?.controller === "you" || control?.pausedByHandoff ? (
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={!canOperate || busyControl}
-                    onClick={() => void handleControl("release")}
-                  >
-                    <PlayIcon className="size-3.5" />
-                    <span>{gt`Hand back`}</span>
-                  </Button>
-                ) : (
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={!canOperate || busyControl}
-                    onClick={() => void handleControl("take")}
-                  >
-                    <HandIcon className="size-3.5" />
-                    <span>{gt`Take control`}</span>
-                  </Button>
-                )}
-                <Button
-                  size="xs"
-                  variant="destructive-outline"
-                  disabled={!canOperate || busyControl}
-                  onClick={() => void handleControl("stop")}
-                >
-                  <SquareIcon className="size-3.5" />
-                  <span>{gt`Stop`}</span>
-                </Button>
-              </div>
-            }
-          />
         </SettingsSection>
       ) : null}
 

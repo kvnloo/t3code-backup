@@ -107,8 +107,13 @@ export const checkHardBlockedUrl = (
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     return `Only http(s) URLs are allowed in T3 agent tabs.`;
   }
-  const host = parsed.hostname.toLowerCase();
-  if (HARD_BLOCKED_HOSTS.has(host) || options.blockedOrigins.has(parsed.origin)) {
+  const host = parsed.hostname.toLowerCase().replace(/\.+$/g, "");
+  const normalizedOrigin = `${parsed.protocol}//${host}${parsed.port ? `:${parsed.port}` : ""}`;
+  if (
+    HARD_BLOCKED_HOSTS.has(host) ||
+    options.blockedOrigins.has(parsed.origin) ||
+    options.blockedOrigins.has(normalizedOrigin)
+  ) {
     return "T3 Code control origins cannot be opened inside a T3 agent tab.";
   }
   if (!options.loopbackShared && isPrivateOrLinkLocalIp(host)) {
@@ -134,6 +139,7 @@ export const syncTabLoopbackBlockRule = async (
     "||10.*",
     "||192.168.*",
     "||[::1]^",
+    "||[::]^",
     "||[::ffff:7f*",
     "||[::ffff:0:0]^",
     "||[::ffff:a*",

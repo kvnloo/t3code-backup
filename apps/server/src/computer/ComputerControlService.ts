@@ -68,14 +68,15 @@ const KNOWN_BROWSER_APP_RE =
 export const isLikelyBrowserAppName = (appName: string): boolean =>
   KNOWN_BROWSER_APP_RE.test(appName.trim());
 
-interface WindowStackMeta {
+export interface WindowStackMeta {
   readonly zIndex: bigint | null;
   readonly isOnScreen: boolean;
+  readonly layer?: number | undefined;
 }
 
 const windowStackMeta = new WeakMap<ComputerWindow, WindowStackMeta>();
 
-const setWindowStackMeta = (win: ComputerWindow, meta: WindowStackMeta): ComputerWindow => {
+export const setWindowStackMeta = (win: ComputerWindow, meta: WindowStackMeta): ComputerWindow => {
   windowStackMeta.set(win, meta);
   return win;
 };
@@ -87,6 +88,11 @@ const isWindowVisibleOnScreen = (win: ComputerWindow): boolean => {
   if (win.minimized === true) return false;
   const meta = getWindowStackMeta(win);
   return meta !== undefined ? meta.isOnScreen : true;
+};
+
+const isNormalWindowLayer = (win: ComputerWindow): boolean => {
+  const layer = getWindowStackMeta(win)?.layer;
+  return layer === undefined || layer === 0;
 };
 
 const boundsContainPoint = (
@@ -109,13 +115,9 @@ const hardDenyReasonForWindow = (win: ComputerWindow): string | null =>
 
 const isHardDeniedWindow = (win: ComputerWindow): boolean => hardDenyReasonForWindow(win) !== null;
 
-/**
- * Verifies desktop input cannot land on a protected window (T3 Code, password managers,
- * lock screen, privacy settings). Fails closed whenever stacking order is missing while
- * any protected window is visible on screen, or when a pointer coordinate hits a visible
- * protected window.
- */
-const checkDesktopTargetSafe = (
+// Blocks desktop input onto protected windows: normal-layer (layer === 0) for keyboard focus,
+// all visible layers for pointer hit-testing, and fail-closed on incomplete stacking order.
+export const checkDesktopTargetSafe = (
   liveWindows: ReadonlyArray<ComputerWindow>,
   points: ReadonlyArray<{ readonly x: number; readonly y: number }> = [],
 ): string | null => {
@@ -125,9 +127,11 @@ const checkDesktopTargetSafe = (
 
   const allHaveZIndex = visible.every((win) => getWindowStackMeta(win)?.zIndex != null);
   if (allHaveZIndex) {
+    const normalVisible = visible.filter(isNormalWindowLayer);
+    const frontCandidates = normalVisible.length > 0 ? normalVisible : visible;
     let frontmost: ComputerWindow | undefined;
     let frontmostZ: bigint | undefined;
-    for (const win of visible) {
+    for (const win of frontCandidates) {
       const z = getWindowStackMeta(win)!.zIndex!;
       if (frontmostZ === undefined || z > frontmostZ) {
         frontmostZ = z;
@@ -167,8 +171,14 @@ const checkDesktopTargetSafe = (
     return null;
   }
 
-  // Stacking order is unavailable (zIndex missing): check focused flag when reported,
-  // otherwise fail closed while any protected window is on screen.
+  // If stacking metadata was attached by the driver but is missing or partial for any visible
+  // window (e.g. a protected window without zIndex), fail closed — derived `focused` is not
+  // authoritative when stacking order is incomplete.
+  const hasDriverStackMetadata = visible.some((win) => getWindowStackMeta(win) !== undefined);
+  if (hasDriverStackMetadata) {
+    return "Desktop input blocked because window stacking order is incomplete while a protected window is on screen.";
+  }
+
   const focused = visible.find((win) => win.focused === true);
   if (focused === undefined) {
     return "Desktop input blocked because window stacking order is unavailable while a protected window is on screen.";
@@ -519,14 +529,22 @@ const connectCuaDriverClient = (
         },
         listWindows: async () => {
           const res = await native.listWindows(sdk.ListWindowsInput.new({}));
-          let maxVisibleZIndex: bigint | undefined;
+          let maxVisibleNormalZIndex: bigint | undefined;
+          let maxVisibleAnyZIndex: bigint | undefined;
           for (const win of res.windows) {
             if (win.kind === "window_sharing_indicator") continue;
             if (!win.isOnScreen || win.minimized === true || win.zIndex === undefined) continue;
-            if (maxVisibleZIndex === undefined || win.zIndex > maxVisibleZIndex) {
-              maxVisibleZIndex = win.zIndex;
+            if (maxVisibleAnyZIndex === undefined || win.zIndex > maxVisibleAnyZIndex) {
+              maxVisibleAnyZIndex = win.zIndex;
+            }
+            if (
+              (win.layer === undefined || win.layer === 0) &&
+              (maxVisibleNormalZIndex === undefined || win.zIndex > maxVisibleNormalZIndex)
+            ) {
+              maxVisibleNormalZIndex = win.zIndex;
             }
           }
+          const focusZIndex = maxVisibleNormalZIndex ?? maxVisibleAnyZIndex;
           const windows: ComputerWindow[] = [];
           for (const win of res.windows) {
             if (win.kind === "window_sharing_indicator") continue;
@@ -536,11 +554,13 @@ const connectCuaDriverClient = (
               "bundleId" in win && typeof (win as { bundleId?: unknown }).bundleId === "string"
                 ? (win as { bundleId: string }).bundleId.trim()
                 : undefined;
+            const isNormalLayer = win.layer === undefined || win.layer === 0;
             const focused =
               win.isOnScreen &&
               win.minimized !== true &&
-              maxVisibleZIndex !== undefined &&
-              win.zIndex === maxVisibleZIndex;
+              focusZIndex !== undefined &&
+              win.zIndex === focusZIndex &&
+              (maxVisibleNormalZIndex === undefined || isNormalLayer);
             const mapped: ComputerWindow = {
               windowId: String(win.windowId),
               title: win.title ?? "",
@@ -560,6 +580,7 @@ const connectCuaDriverClient = (
               setWindowStackMeta(mapped, {
                 zIndex: win.zIndex ?? null,
                 isOnScreen: win.isOnScreen,
+                ...(win.layer !== undefined ? { layer: win.layer } : {}),
               }),
             );
           }
@@ -915,7 +936,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
       driver.enabled,
       driver.status,
       policy.listGrants,
-      policy.recentJournal({ surface: "computer", limit: 30 }),
+      policy.recentJournal({ surface: "computer", limit: 15 }),
     ]);
     const windows = enabled && host.running ? yield* listWindowsCached(false) : [];
     const apps = enabled && host.running ? yield* listAppsCached(false, windows) : [];
@@ -943,36 +964,10 @@ const make = Effect.fn("ComputerControlService.make")(function* (
   });
   yield* Effect.addFinalizer(() => Effect.sync(unsubscribeGrants));
 
-  yield* settings.streamChanges.pipe(
-    Stream.runForEach((next) =>
-      Effect.gen(function* () {
-        const nextAllowed = next.allowRemoteComputerControl === true;
-        const wasAllowed = cachedRemoteAllowed;
-        cachedRemoteAllowed = nextAllowed;
-        if (wasAllowed && !nextAllowed && activeLeaseOwner?.startsWith("peer:")) {
-          yield* updateControl(
-            {
-              controller: "unclaimed",
-              activeLeaseOwner: undefined,
-              activeThreadId: undefined,
-              activeApp: undefined,
-              activeWindowId: undefined,
-              activeWindowTitle: undefined,
-            },
-            true,
-          );
-        }
-      }),
-    ),
-    Effect.ignore,
-    Effect.forkScoped,
-  );
-
   const leaseOwnerOf = (caller: ComputerCallerContext): string =>
-    caller.threadId ??
-    (caller.provenance.kind === "peer"
-      ? `peer:${caller.provenance.linkOrigin}`
-      : caller.provenance.kind);
+    caller.provenance.kind === "peer"
+      ? `peer:${caller.provenance.linkOrigin}:${caller.threadId ?? ""}`
+      : (caller.threadId ?? caller.provenance.kind);
 
   const assertRemoteAllowed = Effect.fn("ComputerControlService.assertRemoteAllowed")(function* (
     caller: ComputerCallerContext,
@@ -1082,6 +1077,31 @@ const make = Effect.fn("ComputerControlService.make")(function* (
     yield* PubSub.publish(eventsPubSub, { type: "controlChanged", control: controlState });
     return controlState;
   });
+
+  yield* settings.streamChanges.pipe(
+    Stream.runForEach((next) =>
+      Effect.gen(function* () {
+        const nextAllowed = next.allowRemoteComputerControl === true;
+        const wasAllowed = cachedRemoteAllowed;
+        cachedRemoteAllowed = nextAllowed;
+        if (wasAllowed && !nextAllowed && activeLeaseOwner?.startsWith("peer:")) {
+          yield* updateControl(
+            {
+              controller: "unclaimed",
+              activeLeaseOwner: undefined,
+              activeThreadId: undefined,
+              activeApp: undefined,
+              activeWindowId: undefined,
+              activeWindowTitle: undefined,
+            },
+            true,
+          );
+        }
+      }),
+    ),
+    Effect.ignore,
+    Effect.forkScoped,
+  );
 
   const checkAgentMayOperateSync = (
     caller: ComputerCallerContext,
@@ -1342,12 +1362,13 @@ const make = Effect.fn("ComputerControlService.make")(function* (
       unchangedFrameStreak += 1;
       yield* mediaHub.publishStatus(COMPUTER_MEDIA_STREAM_ID, {
         state: "unavailable",
-        detail: host.failure ?? "Cua Driver is starting or not installed yet.",
+        detail: host.failure ?? "Desktop control is starting or not installed yet.",
       });
       return;
     }
 
     const activeWindow = yield* resolveViewerWindow();
+    const viewerMaxDimension = controlState.controller === "you" ? 1280 : 960;
     const frame = yield* withDriverClient(async (client) => {
       if (activeWindow !== undefined && activeWindow.pid !== undefined) {
         const state = await client.getWindowState({
@@ -1356,7 +1377,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
           includeAccessibilityTree: false,
           includeScreenshot: true,
           maxElements: 1,
-          maxImageDimension: 1280,
+          maxImageDimension: viewerMaxDimension,
         });
         const img = state.images[0];
         if (!img?.dataBase64) return null;
@@ -1372,7 +1393,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
           windowTitle: state.windowTitle ?? activeWindow.title,
         };
       }
-      const desktop = await client.getDesktopState({ maxImageDimension: 1280 });
+      const desktop = await client.getDesktopState({ maxImageDimension: viewerMaxDimension });
       const img = desktop.images[0];
       if (!img?.dataBase64) return null;
       return {
@@ -1994,10 +2015,14 @@ const make = Effect.fn("ComputerControlService.make")(function* (
         const verifyLiveWithinClient = async (
           client: ComputerDriverClient,
         ): Promise<string | null> => {
-          const authErr = checkAgentMayOperateSync(caller, startGen);
-          if (authErr !== null) return authErr.detail;
+          const authErrBefore = checkAgentMayOperateSync(caller, startGen);
+          if (authErrBefore !== null) return authErrBefore.detail;
           try {
             const windowsNow = await client.listWindows();
+            // Recheck authority/generation after awaiting listWindows() so takeover or remote
+            // disable occurring during enumeration still cancels the pending continuation.
+            const authErrAfter = checkAgentMayOperateSync(caller, startGen);
+            if (authErrAfter !== null) return authErrAfter.detail;
             if (win !== undefined) {
               const currentWin = windowsNow.find(
                 (candidate) => candidate.windowId === win.windowId,
