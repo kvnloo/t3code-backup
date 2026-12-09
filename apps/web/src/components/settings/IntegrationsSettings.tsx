@@ -1705,11 +1705,11 @@ export function BrowserSettingsPanel() {
               ? gt`Ready · Built-in`
               : gt`Off`
         }
-        title={gt`Browser control`}
+        title={gt`Browser`}
         description={
           pairedCount > 0
-            ? gt`Agents use preview_* tools for both T3's built-in preview and your paired browser extensions, with per-origin approvals and live viewing.`
-            : gt`Agents use preview_* tools for web pages and localhost previews. Pair your Chrome, Firefox, or Safari extension below to share signed-in tabs.`
+            ? gt`Agents can browse in the built-in preview or your connected browsers.`
+            : gt`Built-in browser for web pages and previews. Connect your browser to share signed-in tabs.`
         }
       />
       <SettingsSection id="browser-agent-access" title={gt`Agent access`}>
@@ -1720,9 +1720,9 @@ export function BrowserSettingsPanel() {
         environmentId={environmentId}
         surface="browser"
         grants={computerSnapshot?.grants ?? []}
-        title={gt`Origin permissions`}
-        description={gt`Web origins approved for external browser automation on this environment.`}
-        emptyMessage={gt`No standing browser origin grants yet. External browser tabs prompt per origin on first access.`}
+        title={gt`Site permissions`}
+        description={gt`Sites agents are allowed to access.`}
+        emptyMessage={gt`No approved sites yet. You'll be asked the first time an agent opens a site.`}
       />
       <SettingsSection id="browser" title={gt`Browsing`}>
         <SettingsUnavailableGroup message={desktopOnlyMessage}>
@@ -1787,8 +1787,8 @@ export function DevicesSettingsPanel() {
                 ? gt`Setting up`
                 : gt`Setup needed`
         }
-        title={gt`Mobile devices`}
-        description={gt`Agents drive iOS Simulators and Android Emulators through device_* tools and agent-device while streaming live to the Device panel.`}
+        title={gt`Devices`}
+        description={gt`Control and stream iOS Simulators and Android Emulators in the Device panel.`}
       />
       <DeviceIntegrationSettings />
     </SettingsPageContainer>

@@ -150,6 +150,45 @@ describe("SurfacePolicy", () => {
         ownOrigins: new Set(["http://localhost:3773"]),
       }),
     ).not.toBeNull();
+    expect(
+      checkHardDeny({
+        surface: "browser",
+        target: "http://[::]:3773/chat",
+        ownOrigins: new Set(["http://localhost:3773"]),
+      }),
+    ).not.toBeNull();
+    expect(
+      checkHardDeny({
+        surface: "browser",
+        target: "localhost:3773/chat",
+        ownOrigins: new Set(["http://localhost:3773"]),
+      }),
+    ).not.toBeNull();
+    expect(
+      checkHardDeny({
+        surface: "browser",
+        target: "app.t3.codes:443/settings",
+      }),
+    ).not.toBeNull();
+    expect(
+      checkHardDeny({
+        surface: "browser",
+        target: "http://myhost.ts.net.:3773/chat",
+        ownOrigins: new Set(["http://myhost.ts.net:3773"]),
+      }),
+    ).not.toBeNull();
+    expect(
+      checkHardDeny({
+        surface: "browser",
+        target: "view-source:https://app.t3.codes/",
+      }),
+    ).not.toBeNull();
+    expect(
+      checkHardDeny({
+        surface: "browser",
+        target: "devtools://devtools/bundled/inspector.html",
+      }),
+    ).not.toBeNull();
 
     const decision = evaluateSurfacePolicy({
       provenance: { kind: "local-person" },

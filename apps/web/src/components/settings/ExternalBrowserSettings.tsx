@@ -435,7 +435,7 @@ export function ExternalBrowserSettings() {
         serverScoped
         settingKeys={["preferExternalBrowser"]}
         {...searchableSetting("prefer-external-browser")}
-        description={gt`Route new agent web tabs to your connected browser by default. Scheduled runs and remote localhost previews still use the built-in browser.`}
+        description={gt`Open new agent tabs in your connected browser by default.`}
         resetAction={
           settings.preferExternalBrowser !== DEFAULT_SERVER_SETTINGS.preferExternalBrowser ? (
             <SettingResetButton
@@ -465,8 +465,8 @@ export function ExternalBrowserSettings() {
         title={gt`External browsers`}
         description={
           currentBrowserConnected
-            ? gt`Your open tabs stay invisible to agents. Pair another browser or device at any time.`
-            : gt`Install the T3 browser extension for dedicated, origin-gated agent tabs. Your open tabs stay invisible to agents.`
+            ? gt`Your own tabs stay private. Connect another browser anytime.`
+            : gt`Install the extension to let agents use dedicated tabs in your browser.`
         }
         control={
           <div className="flex flex-wrap items-center gap-2">

@@ -280,12 +280,16 @@ export function connectSurfaceMediaStream(
     let retryDelayMs = RECONNECT_INITIAL_MS;
     while (!controller.signal.aborted) {
       let receivedAnyRecord = false;
+      const attemptController = new AbortController();
+      const forwardAbort = () => attemptController.abort();
+      controller.signal.addEventListener("abort", forwardAbort, { once: true });
+      let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
       try {
         // @effect-diagnostics-next-line globalFetch:off -- Browser streaming ReadableStream reader outside Effect runtime.
         const response = await fetch(url, {
           method: "GET",
           credentials: options?.credentials ?? "omit",
-          signal: controller.signal,
+          signal: attemptController.signal,
         });
         if (response.status === 401) {
           callbacks.onUnauthorized?.();
@@ -298,7 +302,7 @@ export function connectSurfaceMediaStream(
         if (!response.ok || !response.body) {
           throw new Error(`Media stream failed with HTTP ${response.status}.`);
         }
-        const reader = response.body.getReader();
+        reader = response.body.getReader();
         const parser = new SurfaceMediaRecordParser();
         for (;;) {
           const { done, value } = await reader.read();
@@ -330,6 +334,13 @@ export function connectSurfaceMediaStream(
           callbacks.onError?.(error instanceof Error ? error : new Error(String(error)));
         }
       } finally {
+        controller.signal.removeEventListener("abort", forwardAbort);
+        const activeReader = reader;
+        reader = null;
+        if (activeReader !== null) {
+          void activeReader.cancel().catch(() => undefined);
+        }
+        attemptController.abort();
         closeDecoder();
       }
       if (closed || controller.signal.aborted) break;
@@ -357,28 +368,60 @@ export function openSurfaceMediaInputChannel(
   wsUrl: string,
   options?: { readonly onUnauthorized?: () => void },
 ): SurfaceMediaInputChannel {
-  const socket = new WebSocket(wsUrl);
-  let opened = false;
+  let socket: WebSocket | null = null;
   let closedByCaller = false;
-  socket.addEventListener("open", () => {
-    opened = true;
-  });
-  socket.addEventListener("close", (event) => {
+  let retryDelayMs = RECONNECT_INITIAL_MS;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const connect = () => {
     if (closedByCaller) return;
-    if (event.code === 4401 || !opened) {
-      options?.onUnauthorized?.();
-    }
-  });
+    let opened = false;
+    const next = new WebSocket(wsUrl);
+    socket = next;
+    next.addEventListener("open", () => {
+      opened = true;
+      retryDelayMs = RECONNECT_INITIAL_MS;
+    });
+    next.addEventListener("close", (event) => {
+      if (socket === next) {
+        socket = null;
+      }
+      if (closedByCaller) return;
+      if (event.code === 4401 || !opened) {
+        options?.onUnauthorized?.();
+        return;
+      }
+      const delay = retryDelayMs;
+      retryDelayMs = Math.min(RECONNECT_MAX_MS, retryDelayMs * 2);
+      // @effect-diagnostics-next-line globalTimers:off -- Browser WebSocket reconnect backoff outside Effect runtime.
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connect();
+      }, delay);
+    });
+  };
+
+  connect();
+
   return {
     send: (event) => {
-      if (socket.readyState === WebSocket.OPEN) {
+      if (socket !== null && socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify(event));
       }
     },
     close: () => {
       closedByCaller = true;
-      if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
-        socket.close();
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      const active = socket;
+      socket = null;
+      if (
+        active !== null &&
+        (active.readyState === WebSocket.OPEN || active.readyState === WebSocket.CONNECTING)
+      ) {
+        active.close();
       }
     },
   };

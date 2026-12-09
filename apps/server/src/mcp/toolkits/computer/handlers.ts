@@ -159,7 +159,7 @@ const statusHandler = McpToolAccess.operatesComputer(() =>
         windows: [],
         apps: [],
         pairedExternalBrowsers: [],
-        hint: "Remote Computer Use is disabled on this machine. Ask the user to enable Remote Computer Use in Settings → Computer.",
+        hint: "Remote Computer Use is disabled on this machine. Ask the user to enable Allow linked environments in Settings → Control.",
       };
     }
 
@@ -184,7 +184,7 @@ const statusHandler = McpToolAccess.operatesComputer(() =>
       pairedExternalBrowsers,
       ...(!state.enabled
         ? {
-            hint: "Computer Use is turned off on this machine. Ask the user to enable it in Settings → Computer.",
+            hint: "Computer Use is turned off on this machine. Ask the user to enable it in Settings → Control.",
           }
         : {}),
     };

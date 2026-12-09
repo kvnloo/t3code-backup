@@ -99,7 +99,21 @@ export function ComputerPanel({
     null,
   );
   const wheelRafRef = useRef<number | null>(null);
-  const authRetryRef = useRef<{ count: number; timer: ReturnType<typeof setTimeout> | null }>({
+  const streamAuthRetryRef = useRef<{
+    key: string;
+    count: number;
+    timer: ReturnType<typeof setTimeout> | null;
+  }>({
+    key: "",
+    count: 0,
+    timer: null,
+  });
+  const inputAuthRetryRef = useRef<{
+    key: string;
+    count: number;
+    timer: ReturnType<typeof setTimeout> | null;
+  }>({
+    key: "",
     count: 0,
     timer: null,
   });
@@ -144,8 +158,12 @@ export function ComputerPanel({
     if (!visible || !docVisible || !enabled || !mediaAccess) {
       return;
     }
+    if (streamAuthRetryRef.current.key !== environmentId) {
+      streamAuthRetryRef.current.key = environmentId;
+      streamAuthRetryRef.current.count = 0;
+    }
     const scheduleAuthRefresh = () => {
-      const state = authRetryRef.current;
+      const state = streamAuthRetryRef.current;
       if (state.count >= MAX_AUTH_REFRESH_RETRIES || state.timer !== null) return;
       const delay = AUTH_REFRESH_BASE_MS * 2 ** state.count;
       state.count += 1;
@@ -159,11 +177,11 @@ export function ComputerPanel({
       streamUrl,
       {
         onConfig: (config) => {
-          authRetryRef.current.count = 0;
+          streamAuthRetryRef.current.count = 0;
           setMediaConfigEntry({ envId: environmentId, value: config });
         },
         onFrame: (frame) => {
-          authRetryRef.current.count = 0;
+          streamAuthRetryRef.current.count = 0;
           drawSurfaceFrameToCanvas(canvasRef.current, ctxRef, frame);
           setFrameEnvId(environmentId);
         },
@@ -181,9 +199,9 @@ export function ComputerPanel({
       { credentials: mediaAccess.credentials ? "include" : "omit" },
     );
     return () => {
-      if (authRetryRef.current.timer !== null) {
-        clearTimeout(authRetryRef.current.timer);
-        authRetryRef.current.timer = null;
+      if (streamAuthRetryRef.current.timer !== null) {
+        clearTimeout(streamAuthRetryRef.current.timer);
+        streamAuthRetryRef.current.timer = null;
       }
       disconnect();
     };
@@ -204,10 +222,14 @@ export function ComputerPanel({
       inputChannelRef.current = null;
       return;
     }
+    if (inputAuthRetryRef.current.key !== environmentId) {
+      inputAuthRetryRef.current.key = environmentId;
+      inputAuthRetryRef.current.count = 0;
+    }
     const wsUrl = buildSurfaceMediaInputUrl(mediaAccess, COMPUTER_STREAM_ID);
     const channel = openSurfaceMediaInputChannel(wsUrl, {
       onUnauthorized: () => {
-        const state = authRetryRef.current;
+        const state = inputAuthRetryRef.current;
         if (state.count >= MAX_AUTH_REFRESH_RETRIES || state.timer !== null) return;
         const delay = AUTH_REFRESH_BASE_MS * 2 ** state.count;
         state.count += 1;
@@ -219,6 +241,10 @@ export function ComputerPanel({
     });
     inputChannelRef.current = channel;
     return () => {
+      if (inputAuthRetryRef.current.timer !== null) {
+        clearTimeout(inputAuthRetryRef.current.timer);
+        inputAuthRetryRef.current.timer = null;
+      }
       if (wheelRafRef.current !== null) {
         cancelAnimationFrame(wheelRafRef.current);
         wheelRafRef.current = null;
@@ -366,12 +392,12 @@ export function ComputerPanel({
         <div className="space-y-1">
           <h3 className="text-sm font-medium text-foreground">{gt`Computer Use is off`}</h3>
           <p className="max-w-xs text-xs text-muted-foreground">
-            {gt`Turn it on in Settings → Computer and T3 will automatically install Cua Driver with zero manual setup.`}
+            {gt`Turn it on in Settings → Control to let agents view and control desktop apps.`}
           </p>
         </div>
         <Button size="xs" variant="outline" render={<Link to="/settings/computer" />}>
           <SettingsIcon className="size-3.5" />
-          <span>{gt`Open Computer Settings`}</span>
+          <span>{gt`Open Control Settings`}</span>
         </Button>
       </div>
     );

@@ -78,7 +78,7 @@ const resolveInstallSummary = (
     return {
       tone: "installing",
       badge: gt`Connecting`,
-      description: gt`Checking Computer Use status on this environment…`,
+      description: gt`Checking Computer Use status…`,
     };
   }
   if (install?.state === "downloading") {
@@ -87,7 +87,7 @@ const resolveInstallSummary = (
     return {
       tone: "installing",
       badge: gt`Downloading`,
-      description: gt`T3 is downloading and verifying Cua Driver automatically.`,
+      description: gt`Downloading the desktop driver…`,
       ...(total > 0
         ? {
             progress: {
@@ -103,7 +103,7 @@ const resolveInstallSummary = (
     return {
       tone: "installing",
       badge: gt`Installing`,
-      description: gt`Unpacking verified Cua Driver into T3's home directory.`,
+      description: gt`Finishing installation…`,
       progress: { current: 100, total: 100, label: gt`Finishing setup…` },
     };
   }
@@ -111,14 +111,14 @@ const resolveInstallSummary = (
     return {
       tone: "attention",
       badge: gt`Unsupported`,
-      description: install.detail ?? gt`This platform does not have a Cua Driver build yet.`,
+      description: install.detail ?? gt`Not available on this platform yet.`,
     };
   }
   if (failure || install?.state === "error") {
     return {
       tone: "attention",
       badge: gt`Needs attention`,
-      description: failure ?? install?.detail ?? gt`Cua Driver could not start.`,
+      description: failure ?? install?.detail ?? gt`Desktop driver could not start.`,
     };
   }
   if (!enabled) {
@@ -130,27 +130,27 @@ const resolveInstallSummary = (
           : install?.state === "installed"
             ? gt`Installed · Off`
             : gt`Off`,
-      description: gt`Turn on Computer Use below and T3 will install and start Cua Driver automatically.`,
+      description: gt`Turn on Computer Use below to let agents see and control desktop apps.`,
     };
   }
   if (running) {
     return {
       tone: "ready",
       badge: install?.state === "bundled" ? gt`Ready · Bundled` : gt`Ready`,
-      description: gt`Agents can inspect and drive approved native apps through 5 compact computer_* tools while you watch or take over anytime.`,
+      description: gt`Agents can view and control approved desktop apps. Watch or take over anytime.`,
     };
   }
   if (install?.state === "not-installed") {
     return {
       tone: "installing",
       badge: gt`Preparing`,
-      description: gt`Installing Cua Driver automatically in the background.`,
+      description: gt`Setting up desktop control in the background…`,
     };
   }
   return {
     tone: "ready",
     badge: install?.state === "bundled" ? gt`Bundled · Standby` : gt`Ready · Standby`,
-    description: gt`Enabled and ready. Cua Driver starts automatically on the first native app action or live view.`,
+    description: gt`Ready. Starts when an agent uses an app or you open the live view.`,
   };
 };
 
@@ -365,14 +365,14 @@ export function ComputerSettingsPanel() {
 
       <SettingsSection
         title={gt`Desktop control`}
-        description={gt`Let agents inspect and drive native apps on this computer. Turning it on installs Cua Driver automatically with zero terminal setup.`}
+        description={gt`Let agents see and control native apps on this machine.`}
       >
         <SettingsRow
           {...searchableSetting("computer-enable")}
           serverScoped
           settingKeys={["enableCua"]}
           title={gt`Enable Computer Use`}
-          description={gt`Exposes 5 compact computer_* tools to agents while keeping the driver private inside T3. Browsers stay on preview_*.`}
+          description={gt`Let agents interact with desktop apps. Websites still use the browser.`}
           resetAction={
             enabled !== DEFAULT_SERVER_SETTINGS.enableCua ? (
               <SettingResetButton
@@ -401,7 +401,7 @@ export function ComputerSettingsPanel() {
           serverScoped
           settingKeys={["allowRemoteComputerControl"]}
           title={gt`Allow linked environments`}
-          description={gt`Let agents running on another T3 machine (over Tailscale, LAN, or T3 Connect) control native apps on this computer with your local approvals.`}
+          description={gt`Let agents on your other T3 machines control apps here, using your local approvals.`}
           resetAction={
             allowRemote !== DEFAULT_SERVER_SETTINGS.allowRemoteComputerControl ? (
               <SettingResetButton
@@ -431,7 +431,7 @@ export function ComputerSettingsPanel() {
           <SettingsRow
             {...searchableSetting("computer-macos-permissions")}
             title={gt`macOS permissions`}
-            description={gt`Screen Recording and Accessibility are bound to T3 Code so agents can capture and drive native windows.`}
+            description={gt`Required by macOS so T3 Code can view and control app windows.`}
             control={
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
@@ -523,7 +523,7 @@ export function ComputerSettingsPanel() {
       {enabled ? (
         <SettingsSection
           title={gt`Live control`}
-          description={gt`You always outrank agents. Take control immediately cancels in-flight actions and lets you interact directly.`}
+          description={gt`You always have priority. Take control anytime to step in.`}
         >
           <SettingsRow
             title={
@@ -539,8 +539,8 @@ export function ComputerSettingsPanel() {
               control?.pausedByHandoff
                 ? (control.handoffReason ?? gt`Paused for handoff.`)
                 : activeTargetLabel
-                  ? gt`Active target: ${{ target: activeTargetLabel }}`
-                  : gt`No native app is currently being driven.`
+                  ? gt`Active: ${{ target: activeTargetLabel }}`
+                  : gt`No app is being controlled right now.`
             }
             control={
               <div className="flex items-center gap-1.5">
@@ -585,14 +585,14 @@ export function ComputerSettingsPanel() {
         surface="computer"
         grants={grants}
         title={gt`App permissions`}
-        description={gt`Apps you have approved for Computer Use on this environment.`}
-        emptyMessage={gt`No apps have standing permissions yet. T3 asks you the first time an agent touches an app.`}
+        description={gt`Apps agents are allowed to control on this machine.`}
+        emptyMessage={gt`No approved apps yet. You'll be asked the first time an agent uses an app.`}
       />
 
       {recentJournal.length > 0 ? (
         <SettingsSection
           title={gt`Recent activity`}
-          description={gt`Audit log of recent native desktop actions run on this machine.`}
+          description={gt`Recent desktop actions run on this machine.`}
         >
           {recentJournal.slice(0, 10).map((entry) => (
             <SettingsRow

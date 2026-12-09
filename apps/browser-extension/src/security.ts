@@ -10,12 +10,14 @@ export const isLoopbackHost = (hostname: string): boolean => {
   const lower = hostname
     .trim()
     .toLowerCase()
-    .replace(/^\[|\]$/g, "");
+    .replace(/^\[|\]$/g, "")
+    .replace(/\.+$/g, "");
   return (
     lower === "localhost" ||
     /^127(?:\.\d{1,3}){3}$/.test(lower) ||
     /^::ffff:(?:127(?:\.\d{1,3}){3}|7f[0-9a-f]{2}:[0-9a-f]{1,4})$/.test(lower) ||
     lower === "::1" ||
+    lower === "::" ||
     lower === "0.0.0.0" ||
     lower === "::ffff:0:0" ||
     lower.endsWith(".localhost")

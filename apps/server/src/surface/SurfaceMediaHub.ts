@@ -465,7 +465,7 @@ export const surfaceMediaRoutesLayer = HttpRouter.use((router) =>
         const transport = incoming.socket;
         const socket = yield* request.upgrade;
 
-        const receiveLoop = Effect.scoped(
+        yield* Effect.scoped(
           Effect.gen(function* () {
             const reader = yield* socket.reader;
             const handleChunk = Effect.fnUntraced(function* (chunk: Uint8Array | string) {
@@ -481,29 +481,32 @@ export const surfaceMediaRoutesLayer = HttpRouter.use((router) =>
                 yield* hub.dispatchInput(streamId, event.value).pipe(Effect.ignore);
               }
             });
-            return yield* reader.pull.pipe(
+            const receiveLoop = reader.pull.pipe(
               Effect.flatMap((chunks) => Effect.forEach(chunks, handleChunk, { discard: true })),
               Effect.forever,
+              Effect.ignore,
             );
-          }),
-        ).pipe(Effect.ignore);
 
-        const outcome = yield* Effect.raceFirst(
-          receiveLoop.pipe(Effect.as("closed" as const)),
-          sessions
-            .awaitInvalidation(session.sessionId)
-            .pipe(Effect.ignore, Effect.as("revoked" as const)),
+            // Keep socket.reader's scope alive through CloseEvent(4401) so interrupting receiveLoop
+            // does not prematurely close the WebSocket with 1001 before transmitting 4401.
+            const outcome = yield* Effect.raceFirst(
+              receiveLoop.pipe(Effect.as("closed" as const)),
+              sessions
+                .awaitInvalidation(session.sessionId)
+                .pipe(Effect.ignore, Effect.as("revoked" as const)),
+            );
+            if (outcome === "revoked") {
+              yield* socket.writer.pipe(
+                Effect.flatMap((writer) =>
+                  writer.write(new Socket.CloseEvent(4401, "session revoked")),
+                ),
+                Effect.ignore,
+              );
+              yield* Effect.sleep(REVOKED_CLOSE_GRACE);
+              transport.destroy();
+            }
+          }),
         );
-        if (outcome === "revoked") {
-          yield* socket.writer.pipe(
-            Effect.flatMap((writer) =>
-              writer.write(new Socket.CloseEvent(4401, "session revoked")),
-            ),
-            Effect.ignore,
-          );
-          yield* Effect.sleep(REVOKED_CLOSE_GRACE);
-          transport.destroy();
-        }
         return HttpServerResponse.empty();
       }),
     );

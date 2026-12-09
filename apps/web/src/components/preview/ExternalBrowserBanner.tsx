@@ -69,7 +69,12 @@ function ExternalBrowserLiveViewport({
   const mediaAccess = useSurfaceMediaAccess(environmentId, { retry: true });
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
-  const authRetryRef = useRef<{ count: number; timer: ReturnType<typeof setTimeout> | null }>({
+  const authRetryRef = useRef<{
+    key: string;
+    count: number;
+    timer: ReturnType<typeof setTimeout> | null;
+  }>({
+    key: "",
     count: 0,
     timer: null,
   });
@@ -84,6 +89,10 @@ function ExternalBrowserLiveViewport({
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronizes the binary surface-media fetch stream with the active external browser tab.
   useEffect(() => {
     if (!mediaAccess) return;
+    if (authRetryRef.current.key !== `${environmentId}:${streamId}`) {
+      authRetryRef.current.key = `${environmentId}:${streamId}`;
+      authRetryRef.current.count = 0;
+    }
     const streamUrl = buildSurfaceMediaStreamUrl(mediaAccess, streamId);
     const disconnect = connectSurfaceMediaStream(
       streamUrl,
@@ -92,7 +101,9 @@ function ExternalBrowserLiveViewport({
           authRetryRef.current.count = 0;
           const size = drawExternalBrowserFrame(canvasRef.current, ctxRef, frame);
           if (size !== null) {
-            setRenderedSize(size);
+            setRenderedSize((prev) =>
+              prev && prev.width === size.width && prev.height === size.height ? prev : size,
+            );
           }
           setBinaryFrameStreamId(streamId);
         },
@@ -297,7 +308,7 @@ export function ExternalBrowserBanner({ threadRef }: { readonly threadRef: Scope
                     })
                   }
                 >
-                  {isBound ? gt`Using ${host.label}` : gt`Use ${host.label}`}
+                  {isBound ? gt`Using ${{ label: host.label }}` : gt`Use ${{ label: host.label }}`}
                 </Button>
               );
             })}
@@ -347,7 +358,7 @@ export function ExternalBrowserBanner({ threadRef }: { readonly threadRef: Scope
               className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs"
             >
               <span className="min-w-0 font-medium text-foreground">
-                {gt`Agent needs you: ${entry.tab.handoffReason}`}
+                {gt`Agent needs you: ${{ reason: entry.tab.handoffReason }}`}
               </span>
               <div className="flex items-center gap-1.5">
                 <Button size="xs" onClick={() => control(entry, "show-window")}>
@@ -371,7 +382,7 @@ export function ExternalBrowserBanner({ threadRef }: { readonly threadRef: Scope
               >
                 <div className="min-w-0">
                   <div className="font-medium text-foreground">
-                    {gt`Allow agent to open ${approval.origin}?`}
+                    {gt`Allow agent to open ${{ origin: approval.origin }}?`}
                   </div>
                   <div className="truncate text-2xs text-muted-foreground">{approval.url}</div>
                 </div>

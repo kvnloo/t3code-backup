@@ -73,11 +73,13 @@ const HARD_DENY_APP_PATTERNS: ReadonlyArray<{ readonly pattern: RegExp; readonly
 const HARD_DENY_BROWSER_PREFIXES = [
   "chrome://",
   "chrome-extension://",
+  "devtools://",
   "edge://",
   "brave://",
   "vivaldi://",
   "opera://",
   "about:",
+  "view-source:",
   "moz-extension://",
   "safari-extension://",
   "safari-web-extension://",
@@ -95,22 +97,41 @@ const isLoopbackHost = (hostname: string): boolean => {
     /^127(?:\.\d{1,3}){3}$/.test(lower) ||
     /^::ffff:(?:127(?:\.\d{1,3}){3}|7f[0-9a-f]{2}:[0-9a-f]{1,4})$/.test(lower) ||
     lower === "::1" ||
+    lower === "::" ||
     lower === "0.0.0.0" ||
     lower === "::ffff:0:0"
   );
 };
 
+const extractAuthorityHost = (authority: string): string => {
+  if (authority.startsWith("[")) {
+    const closeIdx = authority.indexOf("]");
+    return closeIdx > 0 ? authority.slice(0, closeIdx + 1) : authority;
+  }
+  return authority.split(":", 1)[0] ?? "";
+};
+
 const parseBrowserUrl = (raw: string): URL | null => {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return null;
-  const candidate = /^[a-z][a-z0-9+.-]*:/i.test(trimmed)
+  const hasExplicitScheme =
+    /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ||
+    (/^[a-z][a-z0-9+.-]*:/i.test(trimmed) && !/^[a-z0-9.-]+:\d+(?:[/?#]|$)/i.test(trimmed));
+  const authority = trimmed.split(/[/?#]/, 1)[0] ?? "";
+  const candidate = hasExplicitScheme
     ? trimmed
-    : `${isLoopbackHost(trimmed.split(/[/?#]/, 1)[0]?.split(":", 1)[0] ?? "") ? "http" : "https"}://${trimmed}`;
+    : `${isLoopbackHost(extractAuthorityHost(authority)) ? "http" : "https"}://${trimmed}`;
   try {
     return new URL(candidate);
   } catch {
     return null;
   }
+};
+
+const normalizedOriginKey = (url: URL): string => {
+  const host = url.hostname.toLowerCase().replace(/\.+$/g, "");
+  const effectivePort = url.port || (url.protocol === "https:" ? "443" : "80");
+  return `${url.protocol.toLowerCase()}//${host}:${effectivePort}`;
 };
 
 const normalizeSurfaceTarget = (surface: SurfaceKind, raw: string): string => {
@@ -132,21 +153,25 @@ const isProtectedBrowserHost = (hostname: string): boolean => {
   return lower === "app.t3.codes" || lower.endsWith(".app.t3.codes");
 };
 
-const extractOwnPorts = (ownOrigins?: ReadonlySet<string>): ReadonlySet<string> => {
-  const ports = new Set<string>();
-  if (!ownOrigins) return ports;
+const extractOwnOriginKeysAndPorts = (
+  ownOrigins?: ReadonlySet<string>,
+): { readonly keys: ReadonlySet<string>; readonly loopbackPorts: ReadonlySet<string> } => {
+  const keys = new Set<string>();
+  const loopbackPorts = new Set<string>();
+  if (!ownOrigins) return { keys, loopbackPorts };
   for (const origin of ownOrigins) {
     try {
       const parsed = new URL(origin);
+      keys.add(normalizedOriginKey(parsed));
       const effectivePort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
       if (isLoopbackHost(parsed.hostname)) {
-        ports.add(effectivePort);
+        loopbackPorts.add(effectivePort);
       }
     } catch {
       // Ignore non-URL entries.
     }
   }
-  return ports;
+  return { keys, loopbackPorts };
 };
 
 export interface HardDenyInput {
@@ -171,12 +196,12 @@ export const checkHardDeny = (input: HardDenyInput): string | null => {
       if (isProtectedBrowserHost(parsed.hostname)) {
         return "T3 Code web origins are always protected to prevent self-approval loops.";
       }
-      if (ownOrigins?.has(parsed.origin.toLowerCase())) {
+      const { keys: ownKeys, loopbackPorts } = extractOwnOriginKeysAndPorts(ownOrigins);
+      if (ownKeys.has(normalizedOriginKey(parsed))) {
         return "This T3 Code server origin is always protected to prevent self-approval loops.";
       }
-      const ownPorts = extractOwnPorts(ownOrigins);
       const effectivePort = parsed.port || (parsed.protocol === "https:" ? "443" : "80");
-      if (isLoopbackHost(parsed.hostname) && ownPorts.has(effectivePort)) {
+      if (isLoopbackHost(parsed.hostname) && loopbackPorts.has(effectivePort)) {
         return "This T3 Code server origin is always protected to prevent self-approval loops.";
       }
     }

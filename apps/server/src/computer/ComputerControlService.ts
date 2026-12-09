@@ -68,13 +68,130 @@ const KNOWN_BROWSER_APP_RE =
 export const isLikelyBrowserAppName = (appName: string): boolean =>
   KNOWN_BROWSER_APP_RE.test(appName.trim());
 
-const isHardDeniedWindow = (win: ComputerWindow): boolean =>
+interface WindowStackMeta {
+  readonly zIndex: bigint | null;
+  readonly isOnScreen: boolean;
+}
+
+const windowStackMeta = new WeakMap<ComputerWindow, WindowStackMeta>();
+
+const setWindowStackMeta = (win: ComputerWindow, meta: WindowStackMeta): ComputerWindow => {
+  windowStackMeta.set(win, meta);
+  return win;
+};
+
+const getWindowStackMeta = (win: ComputerWindow): WindowStackMeta | undefined =>
+  windowStackMeta.get(win);
+
+const isWindowVisibleOnScreen = (win: ComputerWindow): boolean => {
+  if (win.minimized === true) return false;
+  const meta = getWindowStackMeta(win);
+  return meta !== undefined ? meta.isOnScreen : true;
+};
+
+const boundsContainPoint = (
+  bounds: ComputerWindow["bounds"],
+  point: { readonly x: number; readonly y: number },
+): boolean =>
+  bounds !== undefined &&
+  point.x >= bounds.x &&
+  point.x <= bounds.x + bounds.width &&
+  point.y >= bounds.y &&
+  point.y <= bounds.y + bounds.height;
+
+const hardDenyReasonForWindow = (win: ComputerWindow): string | null =>
   SurfacePolicy.checkHardDeny({
     surface: "computer",
     target: win.bundleId ?? win.appName,
     targetLabel: win.appName,
     windowTitle: win.title,
-  }) !== null;
+  });
+
+const isHardDeniedWindow = (win: ComputerWindow): boolean => hardDenyReasonForWindow(win) !== null;
+
+/**
+ * Verifies desktop input cannot land on a protected window (T3 Code, password managers,
+ * lock screen, privacy settings). Fails closed whenever stacking order is missing while
+ * any protected window is visible on screen, or when a pointer coordinate hits a visible
+ * protected window.
+ */
+const checkDesktopTargetSafe = (
+  liveWindows: ReadonlyArray<ComputerWindow>,
+  points: ReadonlyArray<{ readonly x: number; readonly y: number }> = [],
+): string | null => {
+  const visible = liveWindows.filter(isWindowVisibleOnScreen);
+  const protectedVisible = visible.filter(isHardDeniedWindow);
+  if (protectedVisible.length === 0) return null;
+
+  const allHaveZIndex = visible.every((win) => getWindowStackMeta(win)?.zIndex != null);
+  if (allHaveZIndex) {
+    let frontmost: ComputerWindow | undefined;
+    let frontmostZ: bigint | undefined;
+    for (const win of visible) {
+      const z = getWindowStackMeta(win)!.zIndex!;
+      if (frontmostZ === undefined || z > frontmostZ) {
+        frontmostZ = z;
+        frontmost = win;
+      }
+    }
+    if (frontmost === undefined) {
+      return "Desktop input blocked because frontmost window could not be verified.";
+    }
+    if (isHardDeniedWindow(frontmost)) {
+      return (
+        hardDenyReasonForWindow(frontmost) ??
+        "Desktop input blocked because a protected window is currently in front."
+      );
+    }
+    for (const point of points) {
+      if (protectedVisible.some((win) => win.bounds === undefined)) {
+        return "Desktop pointer input blocked because a protected window has unknown bounds.";
+      }
+      let topAtPoint: ComputerWindow | undefined;
+      let topAtPointZ: bigint | undefined;
+      for (const win of visible) {
+        if (!boundsContainPoint(win.bounds, point)) continue;
+        const z = getWindowStackMeta(win)!.zIndex!;
+        if (topAtPointZ === undefined || z > topAtPointZ) {
+          topAtPointZ = z;
+          topAtPoint = win;
+        }
+      }
+      if (topAtPoint !== undefined && isHardDeniedWindow(topAtPoint)) {
+        return (
+          hardDenyReasonForWindow(topAtPoint) ??
+          "Desktop pointer input blocked because the target point is inside a protected window."
+        );
+      }
+    }
+    return null;
+  }
+
+  // Stacking order is unavailable (zIndex missing): check focused flag when reported,
+  // otherwise fail closed while any protected window is on screen.
+  const focused = visible.find((win) => win.focused === true);
+  if (focused === undefined) {
+    return "Desktop input blocked because window stacking order is unavailable while a protected window is on screen.";
+  }
+  if (isHardDeniedWindow(focused)) {
+    return (
+      hardDenyReasonForWindow(focused) ??
+      "Desktop input blocked because a protected window is currently focused."
+    );
+  }
+  for (const point of points) {
+    const overlappingProtected = protectedVisible.find(
+      (win) => win.bounds === undefined || boundsContainPoint(win.bounds, point),
+    );
+    if (overlappingProtected !== undefined) {
+      return (
+        hardDenyReasonForWindow(overlappingProtected) ??
+        "Desktop pointer input blocked because the target point overlaps a protected window."
+      );
+    }
+  }
+  return null;
+};
 
 const isHardDeniedApp = (app: CuaApplication): boolean =>
   SurfacePolicy.checkHardDeny({
@@ -402,15 +519,29 @@ const connectCuaDriverClient = (
         },
         listWindows: async () => {
           const res = await native.listWindows(sdk.ListWindowsInput.new({}));
+          let maxVisibleZIndex: bigint | undefined;
+          for (const win of res.windows) {
+            if (win.kind === "window_sharing_indicator") continue;
+            if (!win.isOnScreen || win.minimized === true || win.zIndex === undefined) continue;
+            if (maxVisibleZIndex === undefined || win.zIndex > maxVisibleZIndex) {
+              maxVisibleZIndex = win.zIndex;
+            }
+          }
           const windows: ComputerWindow[] = [];
           for (const win of res.windows) {
+            if (win.kind === "window_sharing_indicator") continue;
             const appName = win.appName?.trim();
             if (!appName) continue;
             const rawBundleId =
               "bundleId" in win && typeof (win as { bundleId?: unknown }).bundleId === "string"
                 ? (win as { bundleId: string }).bundleId.trim()
                 : undefined;
-            windows.push({
+            const focused =
+              win.isOnScreen &&
+              win.minimized !== true &&
+              maxVisibleZIndex !== undefined &&
+              win.zIndex === maxVisibleZIndex;
+            const mapped: ComputerWindow = {
               windowId: String(win.windowId),
               title: win.title ?? "",
               appName,
@@ -422,9 +553,15 @@ const connectCuaDriverClient = (
                 width: win.bounds.width,
                 height: win.bounds.height,
               },
-              focused: win.zIndex === 0n,
+              focused,
               ...(win.minimized !== undefined ? { minimized: win.minimized } : {}),
-            });
+            };
+            windows.push(
+              setWindowStackMeta(mapped, {
+                zIndex: win.zIndex ?? null,
+                isOnScreen: win.isOnScreen,
+              }),
+            );
           }
           return windows;
         },
@@ -590,6 +727,9 @@ const make = Effect.fn("ComputerControlService.make")(function* (
   let lastPublishedHostJson: string | null = null;
   let nextAcquireRetryAtMs = 0;
   let acquireFailureStreak = 0;
+  let cachedRemoteAllowed =
+    (yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null)))
+      ?.allowRemoteComputerControl === true;
 
   const closePooledDriverUnsafe = Effect.gen(function* () {
     const existing = pooledDriver;
@@ -621,7 +761,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
         if (!(yield* driver.enabled)) {
           return yield* new ComputerControlError({
             code: "disabled",
-            detail: "Computer Use is disabled. Enable it in Settings → Computer.",
+            detail: "Computer Use is disabled. Enable it in Settings → Control.",
           });
         }
         const config = yield* driver.acquire;
@@ -631,7 +771,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
             code: "unavailable",
             detail:
               status.failure ??
-              "Cua Driver is not ready yet. Check Settings → Computer for installation status.",
+              "Computer Use is not ready yet. Check Settings → Control for installation status.",
           });
         }
 
@@ -694,6 +834,15 @@ const make = Effect.fn("ComputerControlService.make")(function* (
     run: (client: ComputerDriverClient) => Promise<A>,
   ): Effect.Effect<A, ComputerControlError> => withDriverClientChecked(run);
 
+  const listLiveWindowsOrFail = Effect.fn("ComputerControlService.listLiveWindowsOrFail")(
+    function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const windows = yield* withDriverClient((client) => client.listWindows());
+      cachedWindows = { at: now, windows };
+      return windows;
+    },
+  );
+
   const listWindowsCached = Effect.fn("ComputerControlService.listWindowsCached")(function* (
     force = false,
   ) {
@@ -701,11 +850,10 @@ const make = Effect.fn("ComputerControlService.make")(function* (
     if (!force && cachedWindows !== null && now - cachedWindows.at < WINDOWS_CACHE_TTL_MS) {
       return cachedWindows.windows;
     }
-    const result = yield* withDriverClient((client) => client.listWindows()).pipe(Effect.result);
+    const result = yield* listLiveWindowsOrFail().pipe(Effect.result);
     if (result._tag === "Failure") {
       return cachedWindows?.windows ?? [];
     }
-    cachedWindows = { at: now, windows: result.success };
     return result.success;
   });
 
@@ -795,6 +943,31 @@ const make = Effect.fn("ComputerControlService.make")(function* (
   });
   yield* Effect.addFinalizer(() => Effect.sync(unsubscribeGrants));
 
+  yield* settings.streamChanges.pipe(
+    Stream.runForEach((next) =>
+      Effect.gen(function* () {
+        const nextAllowed = next.allowRemoteComputerControl === true;
+        const wasAllowed = cachedRemoteAllowed;
+        cachedRemoteAllowed = nextAllowed;
+        if (wasAllowed && !nextAllowed && activeLeaseOwner?.startsWith("peer:")) {
+          yield* updateControl(
+            {
+              controller: "unclaimed",
+              activeLeaseOwner: undefined,
+              activeThreadId: undefined,
+              activeApp: undefined,
+              activeWindowId: undefined,
+              activeWindowTitle: undefined,
+            },
+            true,
+          );
+        }
+      }),
+    ),
+    Effect.ignore,
+    Effect.forkScoped,
+  );
+
   const leaseOwnerOf = (caller: ComputerCallerContext): string =>
     caller.threadId ??
     (caller.provenance.kind === "peer"
@@ -806,7 +979,9 @@ const make = Effect.fn("ComputerControlService.make")(function* (
   ) {
     if (caller.provenance.kind !== "peer") return;
     const serverSettings = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
-    if (serverSettings?.allowRemoteComputerControl !== true) {
+    const allowed = serverSettings?.allowRemoteComputerControl === true;
+    cachedRemoteAllowed = allowed;
+    if (!allowed) {
       return yield* new ComputerControlError({
         code: "policy-denied",
         detail:
@@ -814,6 +989,48 @@ const make = Effect.fn("ComputerControlService.make")(function* (
       });
     }
   });
+
+  const verifyLiveTargetSafety = Effect.fn("ComputerControlService.verifyLiveTargetSafety")(
+    function* (
+      win: ComputerWindow | undefined,
+      desktopPoints: ReadonlyArray<{ readonly x: number; readonly y: number }> = [],
+    ): Effect.fn.Return<ComputerWindow | undefined, ComputerControlError> {
+      const liveWindows = yield* listLiveWindowsOrFail().pipe(
+        Effect.mapError(
+          () =>
+            new ComputerControlError({
+              code: "unavailable",
+              detail: "Could not verify live window state before dispatch.",
+            }),
+        ),
+      );
+      if (win !== undefined) {
+        const liveWin = liveWindows.find((candidate) => candidate.windowId === win.windowId);
+        if (liveWin === undefined) {
+          return yield* new ComputerControlError({
+            code: "unavailable",
+            detail: `Target window '${win.appName}' is no longer open.`,
+          });
+        }
+        const liveDeny = hardDenyReasonForWindow(liveWin);
+        if (liveDeny !== null) {
+          return yield* new ComputerControlError({
+            code: "policy-denied",
+            detail: liveDeny,
+          });
+        }
+        return liveWin;
+      }
+      const desktopDeny = checkDesktopTargetSafe(liveWindows, desktopPoints);
+      if (desktopDeny !== null) {
+        return yield* new ComputerControlError({
+          code: "policy-denied",
+          detail: desktopDeny,
+        });
+      }
+      return undefined;
+    },
+  );
 
   const updateControl = Effect.fn("ComputerControlService.updateControl")(function* (
     patch: {
@@ -870,6 +1087,13 @@ const make = Effect.fn("ComputerControlService.make")(function* (
     caller: ComputerCallerContext,
     expectedGeneration?: number,
   ): ComputerControlError | null => {
+    if (caller.provenance.kind === "peer" && !cachedRemoteAllowed) {
+      return new ComputerControlError({
+        code: "policy-denied",
+        detail:
+          "Remote Computer Use is disabled on this machine. Enable Allow linked environments in Settings → Control.",
+      });
+    }
     if (controlState.controller === "you") {
       return new ComputerControlError({
         code: "control-interrupted",
@@ -1366,6 +1590,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
   const takeSnapshot: ComputerControlService["Service"]["takeSnapshot"] = Effect.fn(
     "ComputerControlService.takeSnapshot",
   )(function* (caller, options) {
+    yield* assertRemoteAllowed(caller);
     yield* assertAgentMayOperate(caller);
 
     const resolved = yield* resolveTargetForAgent(options.app, options.windowId);
@@ -1390,14 +1615,15 @@ const make = Effect.fn("ComputerControlService.make")(function* (
     );
     yield* assertRemoteAllowed(caller);
     yield* assertAgentMayOperate(caller);
+    const liveWin = yield* verifyLiveTargetSafety(win);
 
     const updatedControl = yield* updateControl(
       {
         activeThreadId: caller.threadId,
         activeLeaseOwner: leaseOwnerOf(caller),
         activeApp: targetLabel,
-        ...(win !== undefined
-          ? { activeWindowId: win.windowId, activeWindowTitle: win.title }
+        ...(liveWin !== undefined
+          ? { activeWindowId: liveWin.windowId, activeWindowTitle: liveWin.title }
           : { activeWindowId: undefined, activeWindowTitle: undefined }),
       },
       true,
@@ -1565,6 +1791,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
         }
       }
 
+      yield* assertRemoteAllowed(caller);
       yield* assertAgentMayOperate(caller);
 
       const resolved = yield* resolveTargetForAgent(options.app, options.windowId);
@@ -1631,14 +1858,41 @@ const make = Effect.fn("ComputerControlService.make")(function* (
           ? { kind: "window", pid: win.pid, window_id: Number(win.windowId) }
           : { kind: "desktop", display_id: "primary" };
 
-      const validateWindowPoint = (x: number, y: number): string | null => {
+      const validateWindowPoint = (
+        x: number,
+        y: number,
+        bounds: ComputerWindow["bounds"],
+      ): string | null => {
         if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) {
           return `Invalid coordinates (${x}, ${y}).`;
         }
-        if (win?.bounds !== undefined && (x > win.bounds.width + 2 || y > win.bounds.height + 2)) {
-          return `Coordinates (${x}, ${y}) are outside ${win.appName}'s window bounds (${win.bounds.width}x${win.bounds.height}).`;
+        if (bounds !== undefined && (x > bounds.width + 2 || y > bounds.height + 2)) {
+          return `Coordinates (${x}, ${y}) are outside ${targetLabel}'s window bounds (${bounds.width}x${bounds.height}).`;
         }
         return null;
+      };
+
+      const desktopPointsForAction = (
+        action: ComputerActionItem,
+      ): ReadonlyArray<{ readonly x: number; readonly y: number }> => {
+        if (win !== undefined) return [];
+        switch (action.kind) {
+          case "click":
+            return action.x !== undefined && action.y !== undefined
+              ? [{ x: action.x, y: action.y }]
+              : [];
+          case "move":
+            return [{ x: action.x, y: action.y }];
+          case "drag":
+            return [
+              { x: action.fromX, y: action.fromY },
+              { x: action.toX, y: action.toY },
+            ];
+          case "scroll":
+            return [{ x: action.x ?? 400, y: action.y ?? 400 }];
+          default:
+            return [];
+        }
       };
 
       let completedCount = 0;
@@ -1646,6 +1900,12 @@ const make = Effect.fn("ComputerControlService.make")(function* (
       let errorDetail: string | undefined;
 
       for (let i = 0; i < options.actions.length; i++) {
+        const remoteErr = yield* assertRemoteAllowed(caller).pipe(Effect.result);
+        if (remoteErr._tag === "Failure") {
+          failedIndex = i;
+          errorDetail = remoteErr.failure.detail;
+          break;
+        }
         const preErr = checkAgentMayOperateSync(caller, startGen);
         if (preErr !== null) {
           failedIndex = i;
@@ -1659,42 +1919,19 @@ const make = Effect.fn("ComputerControlService.make")(function* (
           continue;
         }
 
-        // Revalidate live window state before every input primitive so mid-batch tab/title
-        // switches to protected targets (e.g. T3 Code or password managers) halt immediately.
-        const liveWindows = yield* listWindowsCached(true);
-        if (win !== undefined) {
-          const liveWin = liveWindows.find((candidate) => candidate.windowId === win.windowId);
-          if (liveWin === undefined) {
-            failedIndex = i;
-            errorDetail = `Target window '${win.appName}' closed mid-batch.`;
-            break;
-          }
-          const liveDeny = SurfacePolicy.checkHardDeny({
-            surface: "computer",
-            target: liveWin.bundleId ?? liveWin.appName,
-            targetLabel: liveWin.appName,
-            windowTitle: liveWin.title,
-          });
-          if (liveDeny !== null) {
-            failedIndex = i;
-            errorDetail = liveDeny;
-            break;
-          }
-        } else {
-          // Fail closed for desktop input whenever the focused frontmost window is protected.
-          const focused = liveWindows.find((candidate) => candidate.focused);
-          if (focused !== undefined && isHardDeniedWindow(focused)) {
-            failedIndex = i;
-            errorDetail =
-              SurfacePolicy.checkHardDeny({
-                surface: "computer",
-                target: focused.bundleId ?? focused.appName,
-                targetLabel: focused.appName,
-                windowTitle: focused.title,
-              }) ?? "Desktop input blocked because a protected window is currently focused.";
-            break;
-          }
+        // Revalidate live window state before every input primitive (fail closed on driver error,
+        // protected frontmost window, protected pointer hit, or missing stacking order).
+        const liveTargetResult = yield* verifyLiveTargetSafety(
+          win,
+          desktopPointsForAction(action),
+        ).pipe(Effect.result);
+        if (liveTargetResult._tag === "Failure") {
+          failedIndex = i;
+          errorDetail = liveTargetResult.failure.detail;
+          break;
         }
+        const liveWin = liveTargetResult.success;
+        const activeBounds = liveWin?.bounds ?? win?.bounds;
 
         const actionRef = "ref" in action ? action.ref : undefined;
         let resolvedElementIndex: number | undefined;
@@ -1712,44 +1949,69 @@ const make = Effect.fn("ComputerControlService.make")(function* (
           }
           resolvedElementIndex = entry.elementIndex;
         } else if (action.kind === "click" && action.x !== undefined && action.y !== undefined) {
-          const boundsErr = validateWindowPoint(action.x, action.y);
+          const boundsErr = validateWindowPoint(action.x, action.y, activeBounds);
           if (boundsErr !== null) {
             failedIndex = i;
             errorDetail = boundsErr;
             break;
           }
         } else if (action.kind === "move") {
-          const boundsErr = validateWindowPoint(action.x, action.y);
+          const boundsErr = validateWindowPoint(action.x, action.y, activeBounds);
           if (boundsErr !== null) {
             failedIndex = i;
             errorDetail = boundsErr;
             break;
           }
         } else if (action.kind === "drag") {
-          const fromErr = validateWindowPoint(action.fromX, action.fromY);
-          const toErr = validateWindowPoint(action.toX, action.toY);
+          const fromErr = validateWindowPoint(action.fromX, action.fromY, activeBounds);
+          const toErr = validateWindowPoint(action.toX, action.toY, activeBounds);
           if (fromErr !== null || toErr !== null) {
             failedIndex = i;
             errorDetail = fromErr ?? toErr ?? "Invalid drag coordinates.";
             break;
           }
-        } else if (action.kind === "scroll") {
+        }
+
+        // Always validate scroll deltaY and coordinates even when a ref was provided.
+        if (action.kind === "scroll") {
           if (!Number.isFinite(action.deltaY)) {
             failedIndex = i;
             errorDetail = `Invalid scroll deltaY (${action.deltaY}).`;
             break;
           }
           const scrollX =
-            action.x ?? (win?.bounds !== undefined ? Math.round(win.bounds.width / 2) : 400);
+            action.x ?? (activeBounds !== undefined ? Math.round(activeBounds.width / 2) : 400);
           const scrollY =
-            action.y ?? (win?.bounds !== undefined ? Math.round(win.bounds.height / 2) : 400);
-          const boundsErr = validateWindowPoint(scrollX, scrollY);
+            action.y ?? (activeBounds !== undefined ? Math.round(activeBounds.height / 2) : 400);
+          const boundsErr = validateWindowPoint(scrollX, scrollY, activeBounds);
           if (boundsErr !== null) {
             failedIndex = i;
             errorDetail = boundsErr;
             break;
           }
         }
+
+        const verifyLiveWithinClient = async (
+          client: ComputerDriverClient,
+        ): Promise<string | null> => {
+          const authErr = checkAgentMayOperateSync(caller, startGen);
+          if (authErr !== null) return authErr.detail;
+          try {
+            const windowsNow = await client.listWindows();
+            if (win !== undefined) {
+              const currentWin = windowsNow.find(
+                (candidate) => candidate.windowId === win.windowId,
+              );
+              if (currentWin === undefined) {
+                return `Target window '${win.appName}' closed mid-action.`;
+              }
+              return hardDenyReasonForWindow(currentWin);
+            }
+            return checkDesktopTargetSafe(windowsNow);
+          } catch {
+            return "Could not verify live window state before continuation.";
+          }
+        };
 
         const stepResult = yield* withDriverClientChecked(
           async (client) => {
@@ -1786,9 +2048,9 @@ const make = Effect.fn("ComputerControlService.make")(function* (
                     delivery_mode: deliveryMode,
                   });
                   if (focusClick.isError) return focusClick;
-                  const afterFocusErr = checkAgentMayOperateSync(caller, startGen);
+                  const afterFocusErr = await verifyLiveWithinClient(client);
                   if (afterFocusErr !== null) {
-                    return { isError: true, text: afterFocusErr.detail, images: [] };
+                    return { isError: true, text: afterFocusErr, images: [] };
                   }
                 }
                 const typed = await client.callTool("type_text", {
@@ -1796,9 +2058,9 @@ const make = Effect.fn("ComputerControlService.make")(function* (
                   text: action.text,
                 });
                 if (!typed.isError && action.submit) {
-                  const afterTypeErr = checkAgentMayOperateSync(caller, startGen);
+                  const afterTypeErr = await verifyLiveWithinClient(client);
                   if (afterTypeErr !== null) {
-                    return { isError: true, text: afterTypeErr.detail, images: [] };
+                    return { isError: true, text: afterTypeErr, images: [] };
                   }
                   return client.callTool("press_key", {
                     target: targetPayload,
@@ -1823,10 +2085,10 @@ const make = Effect.fn("ComputerControlService.make")(function* (
                   target: targetPayload,
                   x:
                     action.x ??
-                    (win?.bounds !== undefined ? Math.round(win.bounds.width / 2) : 400),
+                    (activeBounds !== undefined ? Math.round(activeBounds.width / 2) : 400),
                   y:
                     action.y ??
-                    (win?.bounds !== undefined ? Math.round(win.bounds.height / 2) : 400),
+                    (activeBounds !== undefined ? Math.round(activeBounds.height / 2) : 400),
                   direction: action.deltaY >= 0 ? "down" : "up",
                   amount: Math.max(1, Math.min(20, Math.round(Math.abs(action.deltaY) / 40) || 3)),
                   delivery_mode: deliveryMode,
@@ -1987,6 +2249,9 @@ const make = Effect.fn("ComputerControlService.make")(function* (
 
     yield* assertRemoteAllowed(caller);
     yield* assertAgentMayOperate(caller);
+    if (resolvedWindow !== undefined) {
+      yield* verifyLiveTargetSafety(resolvedWindow);
+    }
 
     const toolName =
       options.action === "launch"
