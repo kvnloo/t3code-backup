@@ -179,7 +179,7 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
     setWasDefaultShareOpen(false);
   }
   const [qrEndpointId, setQrEndpointId] = useState<string | null>(null);
-  const [copiedKind, setCopiedKind] = useState<"code" | "hosted-link" | "link" | null>(null);
+  const [copiedValue, setCopiedValue] = useState<string | null>(null);
   const qrPanelId = useId();
 
   const currentOriginPairingUrl = credential ? resolveCurrentOriginPairingUrl(credential) : null;
@@ -242,8 +242,8 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
     value: string;
     kind: "code" | "hosted-link" | "link";
   }>({
-    onCopy: ({ kind }) => {
-      setCopiedKind(kind);
+    onCopy: ({ value }) => {
+      setCopiedValue(value);
     },
     onError: (error, { value, kind }) => {
       // Captured per attempt so concurrent copies cannot make the dialog
@@ -285,9 +285,6 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
     });
   };
 
-  const linkCopied = isCopied && (copiedKind === "link" || copiedKind === "hosted-link");
-  const codeCopied = isCopied && copiedKind === "code";
-
   const expiresAbsolute = formatAccessTimestamp(pairingLink.expiresAt, timestampFormat);
 
   const primaryLabel = pairingLink.label ?? gt`Pairing link`;
@@ -297,6 +294,8 @@ const PairingLinkListRow = memo(function PairingLinkListRow({
     defaultEndpointKey,
   );
   const qrPairingUrl = selectedQrOption?.url ?? shareablePairingUrl;
+  const linkCopied = isCopied && qrPairingUrl !== null && copiedValue === qrPairingUrl;
+  const codeCopied = isCopied && credential !== undefined && copiedValue === credential;
   const canRenderQrForSelection = selectedQrOption?.qrShareable ?? true;
   if (expiresAtMs <= nowMs) {
     return null;
