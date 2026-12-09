@@ -23283,5 +23283,12 @@
   "56a3cb02e961194c": "Aucun sous-agent pour le moment",
   "1108860eb12b1a2c": "Ouvrir proactivement les panneaux des sous-agents, des pull requests et des modifications",
   "5343a6d5a58c9fee": "Ouvre d’abord les sous-agents actifs et les pull requests associées. Sinon, ouvre Modifications pour des changements touchant au moins 3 fichiers ou 50 lignes.",
-  "03f05e395eb0ecad": "proactif ouvrir automatiquement sous-agents agents diff pull request pr panneau de droite agent fin"
+  "03f05e395eb0ecad": "proactif ouvrir automatiquement sous-agents agents diff pull request pr panneau de droite agent fin",
+  "7e575efdbedef7d7": "Utiliser la barre de titre du système",
+  "7c6aadb714440c1f": "Utilisez le cadre de fenêtre et les boutons de votre bureau au lieu de ceux de T3 Code. Activez cette option si votre gestionnaire de fenêtres ajoute sa propre barre de titre.",
+  "1d6958d44256a220": "Désactiver la barre de titre du système ?",
+  "841b98648941d776": "Activer la barre de titre du système ?",
+  "7eee6fe31c92483b": "T3 Code va redémarrer pour appliquer cette modification. Les agents et terminaux en cours d'exécution sur cet ordinateur seront arrêtés.",
+  "4c0fe26a3113568e": "Redémarrer maintenant",
+  "68731b52a6f89257": "cadre fenêtre décorations native barre de titre boutons kde kwin gnome linux"
 }

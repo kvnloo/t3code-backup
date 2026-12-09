@@ -23017,5 +23017,12 @@
   "56a3cb02e961194c": "Inga subagenter ännu",
   "1108860eb12b1a2c": "Öppna panelerna för subagenter, pull requests och ändringar proaktivt",
   "5343a6d5a58c9fee": "Öppna aktiva subagenter och länkade pull requests först. Annars öppnas Ändringar för redigeringar av minst 3 filer eller 50 rader.",
-  "03f05e395eb0ecad": "proaktiv öppna automatiskt subagenter agenter diff pull request pr högerpanel agent slutförd"
+  "03f05e395eb0ecad": "proaktiv öppna automatiskt subagenter agenter diff pull request pr högerpanel agent slutförd",
+  "7e575efdbedef7d7": "Använd systemets namnlist",
+  "7c6aadb714440c1f": "Använd skrivbordets fönsterram och knappar i stället för T3 Codes. Slå på om din fönsterhanterare lägger till en egen namnlist.",
+  "1d6958d44256a220": "Stänga av systemets namnlist?",
+  "841b98648941d776": "Slå på systemets namnlist?",
+  "7eee6fe31c92483b": "T3 Code startas om för att tillämpa ändringen. Alla agenter och terminaler som körs på den här datorn stoppas.",
+  "4c0fe26a3113568e": "Starta om nu",
+  "68731b52a6f89257": "fönsterram dekorationer inbyggd namnlist knappar kde kwin gnome linux"
 }

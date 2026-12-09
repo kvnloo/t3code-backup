@@ -23184,5 +23184,12 @@
   "56a3cb02e961194c": "Nenhum subagente ainda",
   "1108860eb12b1a2c": "Abrir os painéis de subagentes, pull requests e alterações proativamente",
   "5343a6d5a58c9fee": "Abre primeiro os subagentes ativos e os pull requests vinculados. Caso contrário, abre Alterações para edições em pelo menos 3 arquivos ou 50 linhas.",
-  "03f05e395eb0ecad": "proativo abrir automaticamente subagentes agentes diff pull request pr painel direito agente conclusão"
+  "03f05e395eb0ecad": "proativo abrir automaticamente subagentes agentes diff pull request pr painel direito agente conclusão",
+  "7e575efdbedef7d7": "Usar a barra de título do sistema",
+  "7c6aadb714440c1f": "Usa a moldura da janela e os botões do seu desktop em vez dos do T3 Code. Ative se o seu gerenciador de janelas adicionar a própria barra de título.",
+  "1d6958d44256a220": "Desativar a barra de título do sistema?",
+  "841b98648941d776": "Ativar a barra de título do sistema?",
+  "7eee6fe31c92483b": "O T3 Code será reiniciado para aplicar esta alteração. Todos os agentes e terminais em execução neste computador serão interrompidos.",
+  "4c0fe26a3113568e": "Reiniciar agora",
+  "68731b52a6f89257": "moldura janela decorações nativa barra de título botões kde kwin gnome linux"
 }

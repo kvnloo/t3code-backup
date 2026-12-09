@@ -341,7 +341,13 @@ function concealPendingQuitWindow(
 function getWindowTitleBarOptions(
   shouldUseDarkColors: boolean,
   platform: NodeJS.Platform,
+  systemTitleBar: boolean,
 ): WindowTitleBarOptions {
+  // Window managers can force their own decorations onto a frameless window (KWin rules),
+  // which would duplicate the overlay's controls, so let the user opt into the OS frame.
+  if (platform === "linux" && systemTitleBar) {
+    return {};
+  }
   if (platform === "darwin") {
     return {
       titleBarStyle: "hiddenInset",
@@ -354,11 +360,18 @@ function getWindowTitleBarOptions(
 
   return {
     titleBarStyle: "hidden",
-    titleBarOverlay: {
-      color: TITLEBAR_COLOR,
-      height: platform === "win32" ? WINDOWS_TITLEBAR_HEIGHT : WORKSPACE_TOPBAR_HEIGHT,
-      symbolColor: shouldUseDarkColors ? TITLEBAR_DARK_SYMBOL_COLOR : TITLEBAR_LIGHT_SYMBOL_COLOR,
-    },
+    titleBarOverlay: getTitleBarOverlay(shouldUseDarkColors, platform),
+  };
+}
+
+function getTitleBarOverlay(
+  shouldUseDarkColors: boolean,
+  platform: NodeJS.Platform,
+): Electron.TitleBarOverlay {
+  return {
+    color: TITLEBAR_COLOR,
+    height: platform === "win32" ? WINDOWS_TITLEBAR_HEIGHT : WORKSPACE_TOPBAR_HEIGHT,
+    symbolColor: shouldUseDarkColors ? TITLEBAR_DARK_SYMBOL_COLOR : TITLEBAR_LIGHT_SYMBOL_COLOR,
   };
 }
 
@@ -374,9 +387,8 @@ function syncWindowAppearance(
     }
 
     window.setBackgroundColor(getInitialWindowBackgroundColor(shouldUseDarkColors));
-    const { titleBarOverlay } = getWindowTitleBarOptions(shouldUseDarkColors, platform);
-    if (hasTitleBarOverlay && typeof titleBarOverlay === "object") {
-      window.setTitleBarOverlay(titleBarOverlay);
+    if (hasTitleBarOverlay) {
+      window.setTitleBarOverlay(getTitleBarOverlay(shouldUseDarkColors, platform));
     }
   });
 }
@@ -512,7 +524,11 @@ export const make = Effect.gen(function* () {
       backgroundColor: getInitialWindowBackgroundColor(shouldUseDarkColors),
       ...iconOption,
       title: environment.displayName,
-      ...getWindowTitleBarOptions(shouldUseDarkColors, environment.platform),
+      ...getWindowTitleBarOptions(
+        shouldUseDarkColors,
+        environment.platform,
+        persistedSettings.systemTitleBar,
+      ),
       webPreferences: {
         preload: environment.preloadPath,
         // Hidden-renderer throttling stalls first paint; re-enable it after the first reveal.
