@@ -18,7 +18,6 @@ import { normalizeProviderAccentColor } from "@t3tools/client-runtime/state/prov
 import { AlertTriangleIcon, EllipsisIcon, ExternalLinkIcon, TicketIcon } from "lucide-react";
 import {
   createContext,
-  Fragment,
   type ReactNode,
   type RefObject,
   use,
@@ -655,12 +654,14 @@ function PoolWindowCard({
 function PoolSection({
   pool,
   windows,
-  optionalGroups,
-  onShowLimitGroup,
+  hasOtherModels,
+  showOtherAntigravityLimits,
+  onShowOtherAntigravityLimitsChange,
   now,
 }: ReturnType<typeof shownLimitWindows> & {
   readonly pool: LimitPool;
-  readonly onShowLimitGroup: (id: string, shown: boolean) => void;
+  readonly showOtherAntigravityLimits: boolean;
+  readonly onShowOtherAntigravityLimitsChange: (shown: boolean) => void;
   readonly now: number;
 }) {
   const color = barColor(pool.driver);
@@ -680,8 +681,8 @@ function PoolSection({
           />
           {label}
         </h2>
-        {optionalGroups.length > 0 ? (
-          <div className="-my-1 ms-auto sm:-my-0.5">
+        {hasOtherModels ? (
+          <div className="-my-1 ms-auto flex sm:-my-0.5">
             <Menu>
               <MenuTrigger
                 render={
@@ -697,17 +698,15 @@ function PoolSection({
               <MenuPopup align="end">
                 <MenuGroup>
                   <MenuGroupLabel>
-                    <T context="heading above checkboxes for extra usage limits">Also show</T>
+                    <T context="heading above toggle for extra usage limits">Also show</T>
                   </MenuGroupLabel>
-                  {optionalGroups.map((group) => (
-                    <MenuCheckboxItem
-                      key={group.id}
-                      checked={group.shown}
-                      onCheckedChange={(shown) => onShowLimitGroup(group.id, shown)}
-                    >
-                      {group.label}
-                    </MenuCheckboxItem>
-                  ))}
+                  <MenuCheckboxItem
+                    variant="switch"
+                    checked={showOtherAntigravityLimits}
+                    onCheckedChange={onShowOtherAntigravityLimitsChange}
+                  >
+                    <T context="toggle for non-Gemini usage limits">Other models</T>
+                  </MenuCheckboxItem>
                 </MenuGroup>
               </MenuPopup>
             </Menu>
@@ -734,13 +733,13 @@ function PoolSection({
 
 export function UsageLimitsPooled({
   presentations,
-  shownLimitGroups,
-  onShowLimitGroup,
+  showOtherAntigravityLimits,
+  onShowOtherAntigravityLimitsChange,
   now,
 }: {
   readonly presentations: Parameters<typeof collectLimitAccounts>[0];
-  readonly shownLimitGroups: ReadonlySet<string>;
-  readonly onShowLimitGroup: (id: string, shown: boolean) => void;
+  readonly showOtherAntigravityLimits: boolean;
+  readonly onShowOtherAntigravityLimitsChange: (shown: boolean) => void;
   readonly now: number;
 }) {
   const gt = useGT();
@@ -748,7 +747,10 @@ export function UsageLimitsPooled({
   const [segmentPopover] = useState(() => PopoverCreateHandle<SegmentPayload>());
   const segmentPopoverActions = useRef<PopoverPrimitive.Root.Actions | null>(null);
   const pools = collectLimitPools(collectLimitAccounts(presentations), now);
-  const sections = pools.map((pool) => ({ pool, ...shownLimitWindows(pool, shownLimitGroups) }));
+  const sections = pools.map((pool) => ({
+    pool,
+    ...shownLimitWindows(pool, showOtherAntigravityLimits),
+  }));
   const quotaSources = collectHttpQuotaSources(presentations);
   const notices = collectLimitNotices(presentations, m);
   const externalLinks = collectExternalUsageLinks(presentations, m);
@@ -764,9 +766,13 @@ export function UsageLimitsPooled({
       ) : null}
       <SegmentPopoverContext value={segmentPopover}>
         {sections.map((section) => (
-          <Fragment key={section.pool.driver}>
-            <PoolSection {...section} onShowLimitGroup={onShowLimitGroup} now={now} />
-          </Fragment>
+          <PoolSection
+            key={section.pool.driver}
+            {...section}
+            showOtherAntigravityLimits={showOtherAntigravityLimits}
+            onShowOtherAntigravityLimitsChange={onShowOtherAntigravityLimitsChange}
+            now={now}
+          />
         ))}
       </SegmentPopoverContext>
       <Popover handle={segmentPopover} actionsRef={segmentPopoverActions}>
