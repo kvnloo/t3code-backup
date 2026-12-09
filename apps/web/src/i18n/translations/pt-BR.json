@@ -23315,5 +23315,8 @@
   "906ff163a619191c": "Usar um código de pareamento em vez disso",
   "fd57ce952a2aa416": "opcional",
   "22061727f95c9104": "Script de verificação",
-  "b751a2090c6d9411": "Executa antes de cada execução agendada. O agente só começa se o script terminar com 0."
+  "b751a2090c6d9411": "Executa antes de cada execução agendada. O agente só começa se o script terminar com 0.",
+  "94f50e8b010fc2a3": ["Search ", ["scope"], "s"],
+  "8339fc19b56baaaa": ["Search ", ["scope"], "s…"],
+  "5f409011b22ab0f1": [["count"], " more, keep typing to narrow."]
 }
