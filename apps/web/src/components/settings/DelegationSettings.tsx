@@ -14,13 +14,7 @@ import {
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { useNavigate } from "@tanstack/react-router";
 import { T, useGT, useMessages } from "gt-react";
-import {
-  InfoIcon,
-  MinusIcon,
-  PencilIcon,
-  PlusIcon,
-  RotateCcwIcon,
-} from "lucide-react";
+import { InfoIcon, MinusIcon, PencilIcon, PlusIcon, RotateCcwIcon } from "lucide-react";
 import { type FormEvent, useState } from "react";
 
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
