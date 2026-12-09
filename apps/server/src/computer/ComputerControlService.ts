@@ -1595,11 +1595,13 @@ const make = Effect.fn("ComputerControlService.make")(function* (
               await client.callTool("hotkey", {
                 target: targetPayload,
                 keys: [...event.modifiers, event.key],
+                delivery_mode: "foreground",
               });
             } else {
               await client.callTool("press_key", {
                 target: targetPayload,
                 key: event.key,
+                delivery_mode: "foreground",
               });
             }
             return;
@@ -1607,6 +1609,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
             await client.callTool("type_text", {
               target: targetPayload,
               text: event.text,
+              delivery_mode: "foreground",
             });
             return;
           case "pointerUp":
@@ -2065,6 +2068,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
                   target: targetPayload,
                   x: action.x,
                   y: action.y,
+                  delivery_mode: deliveryMode,
                 });
               case "drag":
                 return client.callTool("drag", {
@@ -2073,6 +2077,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
                   from_y: action.fromY,
                   to_x: action.toX,
                   to_y: action.toY,
+                  delivery_mode: deliveryMode,
                 });
               case "type": {
                 if (resolvedElementIndex !== undefined) {
@@ -2090,6 +2095,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
                 const typed = await client.callTool("type_text", {
                   target: targetPayload,
                   text: action.text,
+                  delivery_mode: deliveryMode,
                 });
                 if (!typed.isError && action.submit) {
                   const afterTypeErr = await verifyLiveWithinClient(client);
@@ -2099,6 +2105,7 @@ const make = Effect.fn("ComputerControlService.make")(function* (
                   return client.callTool("press_key", {
                     target: targetPayload,
                     key: "Return",
+                    delivery_mode: deliveryMode,
                   });
                 }
                 return typed;
@@ -2108,11 +2115,13 @@ const make = Effect.fn("ComputerControlService.make")(function* (
                   return client.callTool("hotkey", {
                     target: targetPayload,
                     keys: [...action.modifiers, action.key],
+                    delivery_mode: deliveryMode,
                   });
                 }
                 return client.callTool("press_key", {
                   target: targetPayload,
                   key: action.key,
+                  delivery_mode: deliveryMode,
                 });
               case "scroll":
                 return client.callTool("scroll", {
