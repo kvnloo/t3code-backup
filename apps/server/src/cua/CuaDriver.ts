@@ -1,7 +1,17 @@
 import * as NodeModule from "node:module";
 
-import type { CuaDriverMcpConfiguration, DesktopCuaDriverReport } from "@t3tools/contracts";
-import type { EmbeddedCuaDriverHost, EmbeddedDriverConnection } from "@trycua/cua-driver/embedded";
+import type {
+  CuaDriverMcpConfiguration,
+  CuaHostStatus,
+  DesktopCuaDriverReport,
+} from "@t3tools/contracts";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { cuaDriverHostOptions } from "@t3tools/shared/cuaDriverHostOptions";
+import type {
+  EmbeddedCuaDriverHost,
+  EmbeddedDriverConnection,
+  EmbeddedDriverHostOptions,
+} from "@trycua/cua-driver/embedded";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -145,6 +155,7 @@ export class CuaDriver extends Context.Service<
     readonly acquire: Effect.Effect<Option.Option<CuaDriverMcpConfiguration>>;
     /** Why the last start failed, until a later start succeeds. */
     readonly lastFailure: Effect.Effect<Option.Option<string>>;
+    readonly status: Effect.Effect<CuaHostStatus>;
   }
 >()("t3/cua/CuaDriver") {}
 
@@ -176,6 +187,8 @@ export const make = Effect.fn("CuaDriver.make")(function* (
     stopped?: boolean;
     /** Message of the typed error that ended this attempt, for the readiness signal. */
     failure?: string;
+    /** Set once the host reported its MCP descriptor. */
+    running?: boolean;
   };
   let current: Attempt | undefined;
   let closed = false;
@@ -238,6 +251,7 @@ export const make = Effect.fn("CuaDriver.make")(function* (
             return;
           }
           lastFailure = undefined;
+          attempt.running = true;
           yield* Deferred.succeed(attempt.ready, Option.some(mcp));
         }),
       );
@@ -289,18 +303,26 @@ export const make = Effect.fn("CuaDriver.make")(function* (
     return attempt ? yield* Deferred.await(attempt.ready) : Option.none();
   });
 
+  const platform = yield* HostProcess.Platform;
   return CuaDriver.of({
     enabled: enabled,
     acquire,
     lastFailure: Effect.sync(() => Option.fromNullishOr(lastFailure)),
+    status: Effect.sync(() => ({
+      platform:
+        platform === "darwin" || platform === "linux" || platform === "win32" ? platform : "other",
+      running: current?.running === true,
+      ...(lastFailure === undefined ? {} : { failure: lastFailure }),
+    })),
   });
 });
 
 type StandaloneHostModule = {
-  readonly EmbeddedCuaDriverHost: new (
-    path: string,
-    hostBundleId: string,
-  ) => Pick<EmbeddedCuaDriverHost, "start" | "stop" | "waitForExit" | "uniffiDestroy">;
+  readonly EmbeddedCuaDriverHost: {
+    readonly withOptions: (
+      options: EmbeddedDriverHostOptions,
+    ) => Pick<EmbeddedCuaDriverHost, "start" | "stop" | "waitForExit" | "uniffiDestroy">;
+  };
 };
 
 // A Node single-executable cannot `import()` the external SDK from disk, and the SDK exposes
@@ -334,6 +356,7 @@ export const makeStandaloneHostFactory = Effect.fn("CuaDriver.standaloneHostFact
   resolveBinary: Effect.Effect<string, CuaDriverInstallError>,
   loadEmbedded: Effect.Effect<StandaloneHostModule, CuaDriverSdkLoadError>,
 ) {
+  const platform = yield* HostProcess.Platform;
   const mutex = yield* Semaphore.make(1);
   let occupied = false;
   // Return a lazy acquisition effect so one factory owns all subsequent host attempts.
@@ -345,7 +368,10 @@ export const makeStandaloneHostFactory = Effect.fn("CuaDriver.standaloneHostFact
       const binaryPath = yield* resolveBinary;
       const { EmbeddedCuaDriverHost } = yield* loadEmbedded;
       const host = yield* Effect.try({
-        try: () => new EmbeddedCuaDriverHost(binaryPath, "com.t3tools.t3code.server"),
+        try: () =>
+          EmbeddedCuaDriverHost.withOptions(
+            cuaDriverHostOptions(binaryPath, "com.t3tools.t3code.server", platform, process.env),
+          ),
         catch: (cause) => new CuaDriverHostCreateError({ binaryPath, cause }),
       });
       occupied = true;
