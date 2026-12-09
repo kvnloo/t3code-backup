@@ -23175,5 +23175,8 @@
   "56a3cb02e961194c": "Aún no hay subagentes",
   "1108860eb12b1a2c": "Abrir los paneles de subagentes, pull requests y cambios de forma proactiva",
   "5343a6d5a58c9fee": "Abre primero los subagentes activos y las pull requests vinculadas. Si no hay, abre Cambios cuando se editan al menos 3 archivos o 50 líneas.",
-  "03f05e395eb0ecad": "proactivo abrir automáticamente subagentes agentes diff pull request pr panel derecho agente finalización"
+  "03f05e395eb0ecad": "proactivo abrir automáticamente subagentes agentes diff pull request pr panel derecho agente finalización",
+  "94f50e8b010fc2a3": ["Search ", ["scope"], "s"],
+  "8339fc19b56baaaa": ["Search ", ["scope"], "s…"],
+  "5f409011b22ab0f1": [["count"], " more, keep typing to narrow."]
 }
