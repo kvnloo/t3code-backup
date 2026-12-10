@@ -1,11 +1,13 @@
 import { type EnvironmentId, T3_PROJECT_FILE_NAME, type T3ProjectFile } from "@t3tools/contracts";
 import { parseT3ProjectFile } from "@t3tools/shared/t3ProjectFile";
+import { selectProjectGroupingSettings } from "@t3tools/client-runtime/state/project-grouping";
 import { useAtomValue } from "@effect/atom-react";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useMessages } from "gt-react";
 import { createContext, type ReactNode, useContext } from "react";
 
 import { environmentCatalog } from "../../connection/catalog";
+import { useClientSettings } from "../../hooks/useSettings";
 import {
   type EnvironmentPresentation,
   useEnvironments,
@@ -19,7 +21,11 @@ import {
   resolveScopedSettingsTargets,
   selectScopedSettingsEnvironments,
 } from "./scopedSettings";
-import { resolveSettingsScope, type SettingsScopeSearch } from "./settingsScope";
+import {
+  resolveSettingsProjectSearch,
+  resolveSettingsScope,
+  type SettingsScopeSearch,
+} from "./settingsScope";
 import { selectSingleEnvironmentScope } from "./settingsScopeAxis";
 
 type ProjectFileMember = readonly [
@@ -68,6 +74,13 @@ function useMemberProjectFiles(scope: ReturnType<typeof resolveSettingsScope>) {
 
 function useResolvedSettingsScope(rawSearch: SettingsScopeSearch, singleEnvironment: boolean) {
   const groups = useSettingsProjectGroups();
+  const groupingSettings = useClientSettings(selectProjectGroupingSettings);
+  const projectSearch = resolveSettingsProjectSearch(
+    rawSearch,
+    groups,
+    groupingSettings,
+    singleEnvironment,
+  );
   const catalogEntries = useAtomValue(environmentCatalog.catalogValueAtom).entries;
   const { environments: orderedEnvironments } = useEnvironments();
   const environmentById = new Map(
@@ -85,12 +98,12 @@ function useResolvedSettingsScope(rawSearch: SettingsScopeSearch, singleEnvironm
   const m = useMessages();
   const search = singleEnvironment
     ? selectSingleEnvironmentScope(
-        rawSearch,
-        resolveSettingsScope(rawSearch, groups, availableEnvironments, m),
+        projectSearch,
+        resolveSettingsScope(projectSearch, groups, availableEnvironments, m),
         availableEnvironments,
         primaryEnvironmentId,
       )
-    : rawSearch;
+    : projectSearch;
   const scope = resolveSettingsScope(search, groups, availableEnvironments, m);
   const projectFiles = useMemberProjectFiles(scope);
   const pendingWrites = useAtomValue(pendingScopedWritesAtom);
