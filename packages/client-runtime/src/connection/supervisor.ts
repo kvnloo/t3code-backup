@@ -409,6 +409,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   // fresh by each attempt and check instead of being fixed at creation.
   const currentEntry = yield* Ref.make(entry);
   const currentRoutes = Ref.get(currentEntry).pipe(Effect.map(connectionRoutes));
+  const routesChanged = yield* Queue.sliding<void>(1);
   const preferredRouteId = yield* Ref.make(Option.none<string>());
   const routeCooldowns = yield* Ref.make<ReadonlyMap<string, bigint>>(new Map());
   // Outlives sessions so a reconnect shows a refusal seen earlier; a route leaves once it connects.
@@ -466,6 +467,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       if (Option.isSome(updated)) {
         if (!(yield* isLiveLease(lease))) return true;
         yield* Ref.set(currentEntry, updated.value);
+        yield* Queue.offer(routesChanged, undefined);
         if (requestUpgrade) {
           yield* requestBetterRouteCheck(lease);
         }
@@ -1196,19 +1198,35 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         next._tag === "RetryRequested" ? Ref.set(resetRetryState, false) : Effect.void,
       ),
     );
-    // Ticks always run: the check skips the preferred route itself, and the
-    // route list can grow while connected (learned routes).
-    yield* Stream.tick(Duration.millis(BETTER_ROUTE_CHECK_INTERVAL_MS)).pipe(
-      Stream.drop(1),
-      Stream.runForEach(() => requestBetterRouteCheck(lease)),
-      Effect.forkScoped,
-    );
+    // Only tick for a better route while multiple routes exist and the active
+    // route is not already index 0. Learned routes wake this loop via `routesChanged`.
+    yield* Effect.gen(function* () {
+      for (;;) {
+        const [routes, index] = yield* Effect.all([currentRoutes, routeIndex(lease)]);
+        if (routes.length <= 1 || index <= 0) {
+          yield* Queue.take(routesChanged);
+          continue;
+        }
+        const changed = yield* Queue.take(routesChanged).pipe(
+          Effect.timeoutOption(Duration.millis(BETTER_ROUTE_CHECK_INTERVAL_MS)),
+        );
+        if (Option.isNone(changed)) {
+          yield* requestBetterRouteCheck(lease);
+        }
+      }
+    }).pipe(Effect.forkScoped);
     const routeKind = yield* leaseRouteKind(lease);
     // Ends once a request sent before one check still has no frame after the
     // next, so an idle socket is never checked.
     const requestUnanswered = Effect.gen(function* () {
       let awaitingAtFrames: number | undefined;
       for (;;) {
+        if (awaitingAtFrames === undefined && lease.session.awaitAwaitingReply !== undefined) {
+          yield* lease.session.awaitAwaitingReply;
+          if (!(yield* lease.session.awaitingReply)) {
+            continue;
+          }
+        }
         yield* Effect.sleep(UNANSWERED_REQUEST_CHECK_EVERY);
         const frames = yield* lease.session.inboundFrames;
         if (awaitingAtFrames === frames) {
@@ -1949,7 +1967,11 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     Effect.withSpan("EnvironmentSupervisor.checkHttpOrigin"),
   );
 
-  const updateEntry = (next: ConnectionCatalogEntry) => Ref.set(currentEntry, next);
+  const updateEntry = (next: ConnectionCatalogEntry) =>
+    Ref.set(currentEntry, next).pipe(
+      Effect.andThen(Queue.offer(routesChanged, undefined)),
+      Effect.asVoid,
+    );
 
   return EnvironmentSupervisor.of({
     target,
