@@ -412,6 +412,8 @@ export async function pickComposerFiles(input: {
             uri: fileUri,
             mimeType,
             resize: input.resizeImages,
+          }).catch(() => {
+            throw new Error(m(msg`'${{ name }}' is empty or could not be read.`));
           });
           const fitted =
             candidate !== null && candidate.sizeBytes <= PROVIDER_SEND_TURN_MAX_IMAGE_BYTES
