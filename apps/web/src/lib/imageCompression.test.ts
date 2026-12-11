@@ -278,7 +278,7 @@ describe("attachment max edge", () => {
   const image = (header: number[], name: string, type: string) =>
     new File([new Uint8Array([...header, ...new Uint8Array(2048).fill(7)])], name, { type });
 
-  function stubDecoder(bitmapSize: { width: number; height: number }) {
+  function stubDecoder(bitmapSize: { width: number; height: number }, maxEncodableEdge = Infinity) {
     const decode = vi.fn(async () => ({ ...bitmapSize, close: vi.fn() }));
     const canvases: Array<{ width: number; height: number }> = [];
     const encodes: Array<{ type: string; quality: number }> = [];
@@ -287,7 +287,10 @@ describe("attachment max edge", () => {
     vi.stubGlobal(
       "OffscreenCanvas",
       class {
-        constructor(width: number, height: number) {
+        constructor(
+          public width: number,
+          public height: number,
+        ) {
           canvases.push({ width, height });
         }
         getContext() {
@@ -295,7 +298,9 @@ describe("attachment max edge", () => {
         }
         async convertToBlob(options: { type: string; quality: number }) {
           encodes.push(options);
-          return new Blob([new Uint8Array(500_000)], { type: options.type });
+          const bytes =
+            Math.max(this.width, this.height) > maxEncodableEdge ? 12 * 1024 * 1024 : 500_000;
+          return new Blob([new Uint8Array(bytes)], { type: options.type });
         }
       },
     );
@@ -367,29 +372,7 @@ describe("attachment max edge", () => {
   });
 
   it("keeps shrinking down to 2000px fallback dimensions when resize is disabled and larger encodings exceed budget", async () => {
-    const canvases: Array<{ width: number; height: number }> = [];
-    vi.stubGlobal(
-      "createImageBitmap",
-      vi.fn(async () => ({ width: 8000, height: 6000, close: vi.fn() })),
-    );
-    vi.stubGlobal(
-      "OffscreenCanvas",
-      class {
-        constructor(
-          public width: number,
-          public height: number,
-        ) {
-          canvases.push({ width, height });
-        }
-        getContext() {
-          return { fillStyle: "", fillRect: vi.fn(), drawImage: vi.fn() };
-        }
-        async convertToBlob({ type }: { type: string }) {
-          const bytes = Math.max(this.width, this.height) <= 2000 ? 400_000 : 12 * 1024 * 1024;
-          return new Blob([new Uint8Array(bytes)], { type });
-        }
-      },
-    );
+    const { canvases } = stubDecoder({ width: 8000, height: 6000 }, 2000);
 
     const result = await compressImageToByteLimit(makeFile(15 * 1024 * 1024), 10 * 1024 * 1024, {
       resize: false,

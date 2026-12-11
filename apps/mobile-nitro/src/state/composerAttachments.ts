@@ -40,7 +40,7 @@ import { randomUUID, t3Platform } from "../platform/native.ts";
 import { showAlert } from "../ui/uikit.ts";
 import { assetEnvironment } from "./assets.ts";
 import { environmentPresentations } from "./environments.ts";
-import { loadPreferences, readPreferences } from "./preferences.ts";
+import { readPreferences } from "./preferences.ts";
 import { appAtomRegistry } from "./registry.ts";
 import {
   environmentSession,
@@ -494,7 +494,6 @@ export async function addPastedImages(input: {
     return;
   }
   picker ??= new T3UIKit();
-  await loadPreferences().catch(() => undefined);
   let result: Awaited<ReturnType<T3UIKit["importAttachmentFiles"]>>;
   try {
     result = await picker.importAttachmentFiles(
@@ -625,7 +624,6 @@ export async function pickDraftAttachments(input: {
     return;
   }
   picker ??= new T3UIKit();
-  await loadPreferences().catch(() => undefined);
   const options = pickerOptions(remaining, maxUploadBytes !== undefined);
   let result: Awaited<ReturnType<T3UIKit["pickMedia"]>>;
   try {
@@ -702,7 +700,6 @@ export async function addSharedAttachmentFiles(input: {
     warnings.push(mNow(ATTACHMENT_LIMIT_MESSAGE));
   }
   picker ??= new T3UIKit();
-  await loadPreferences().catch(() => undefined);
   let result: Awaited<ReturnType<T3UIKit["importAttachmentFiles"]>>;
   try {
     result = await picker.importAttachmentFiles(

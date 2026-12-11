@@ -13,7 +13,6 @@ const { registry, phaseAtom, configAtom, runAttachmentUploadCycle } = vi.hoisted
 
 vi.mock("app-t3uikit", () => ({ T3UIKit: vi.fn() }));
 vi.mock("./preferences.ts", () => ({
-  loadPreferences: async () => undefined,
   readPreferences: () => ({ resizeImageAttachments: true }),
 }));
 vi.mock("../platform/native.ts", () => ({
