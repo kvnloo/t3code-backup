@@ -12639,5 +12639,14 @@
   "92a87c41f8368428": "T3 Code kan inte avgöra om det är den här enheten du använder. Öppna en av dessa miljöer för att återkalla den.",
   "24c2ed79ad9fe161": ["Återkalla alla andra klienter på ", ["environment"], "?"],
   "bd119eaca90fe559": ["Loggas ut: ", ["clients"], "."],
-  "33a463528e3f883a": "Oanvända parkopplingslänkar slutar också fungera."
+  "33a463528e3f883a": "Oanvända parkopplingslänkar slutar också fungera.",
+  "fdaf16d522232c8b": "Försök citera markeringen när anslutningen eller den väntande inmatningen är löst.",
+  "dcb66ca96253d444": "Citera markeringen i inmatningsfältet",
+  "55103a7c2be608a1": "Citera",
+  "2025b1aabd5bc8cd": "Citatstil för markering",
+  "7f1425c500b77520": "Citat",
+  "8e94d923411f15f5": "Markdown-citat",
+  "3d9cb11a2f8a0b27": "Välj om citering av markerad meddelandetext infogar en citatbricka eller ett Markdown-blockcitat.",
+  "b54d35f290552c32": "Återställ citatstil för markering till standard",
+  "5f66ea28a35bf90e": "citera citat markdown blockcitat markering svar"
 }

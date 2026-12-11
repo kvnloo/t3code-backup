@@ -12859,5 +12859,14 @@
   "92a87c41f8368428": "O T3 Code não consegue saber se este é o dispositivo que você está usando. Para revogá-lo, abra um destes ambientes.",
   "24c2ed79ad9fe161": ["Revogar todos os outros clientes em ", ["environment"], "?"],
   "bd119eaca90fe559": ["Serão desconectados: ", ["clients"], "."],
-  "33a463528e3f883a": "Os links de pareamento não usados também deixam de funcionar."
+  "33a463528e3f883a": "Os links de pareamento não usados também deixam de funcionar.",
+  "fdaf16d522232c8b": "Tente citar a seleção depois que a conexão ou a resposta pendente for resolvida.",
+  "dcb66ca96253d444": "Citar a seleção no editor de mensagens",
+  "55103a7c2be608a1": "Citar",
+  "2025b1aabd5bc8cd": "Estilo de citação da seleção",
+  "7f1425c500b77520": "Citação",
+  "8e94d923411f15f5": "Citação em Markdown",
+  "3d9cb11a2f8a0b27": "Escolha se citar o texto selecionado de uma mensagem insere um chip de citação ou um bloco de citação em Markdown.",
+  "b54d35f290552c32": "Redefinir o estilo de citação da seleção para o padrão",
+  "5f66ea28a35bf90e": "citar citação markdown bloco de citação seleção resposta"
 }
