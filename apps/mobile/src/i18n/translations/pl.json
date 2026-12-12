@@ -8527,5 +8527,6 @@
   "92a87c41f8368428": "T3 Code nie może ustalić, czy to urządzenie, którego używasz. Aby je unieważnić, otwórz jedno z tych środowisk.",
   "24c2ed79ad9fe161": ["Unieważnić wszystkich innych klientów w ", ["environment"], "?"],
   "bd119eaca90fe559": ["Zostaną wylogowani: ", ["clients"], "."],
-  "33a463528e3f883a": "Nieużyte linki parowania też przestaną działać."
+  "33a463528e3f883a": "Nieużyte linki parowania też przestaną działać.",
+  "61dcc4eb4e4ea337": "Nie udało się usunąć modelu"
 }

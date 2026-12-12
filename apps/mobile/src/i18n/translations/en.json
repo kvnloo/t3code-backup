@@ -7423,5 +7423,6 @@
   "92a87c41f8368428": "T3 Code can't tell whether this is the device you're using. To revoke it, open one of these environments.",
   "24c2ed79ad9fe161": ["Revoke all other clients on ", ["environment"], "?"],
   "bd119eaca90fe559": ["This signs out: ", ["clients"], "."],
-  "33a463528e3f883a": "Unused pairing links stop working too."
+  "33a463528e3f883a": "Unused pairing links stop working too.",
+  "61dcc4eb4e4ea337": "Could not delete the model"
 }

@@ -7915,5 +7915,6 @@
   "92a87c41f8368428": "T3 Code no puede saber si este es el dispositivo que estás usando. Para revocarlo, abre uno de estos entornos.",
   "24c2ed79ad9fe161": ["¿Revocar todos los demás clientes en ", ["environment"], "?"],
   "bd119eaca90fe559": ["Se cerrará la sesión de: ", ["clients"], "."],
-  "33a463528e3f883a": "Los enlaces de emparejamiento sin usar también dejan de funcionar."
+  "33a463528e3f883a": "Los enlaces de emparejamiento sin usar también dejan de funcionar.",
+  "61dcc4eb4e4ea337": "No se pudo eliminar el modelo"
 }

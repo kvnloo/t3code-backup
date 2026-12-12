@@ -8075,5 +8075,6 @@
   "92a87c41f8368428": "T3 Code kann nicht erkennen, ob dies das Gerät ist, das du gerade verwendest. Öffne zum Widerrufen eine dieser Umgebungen.",
   "24c2ed79ad9fe161": ["Alle anderen Clients auf ", ["environment"], " widerrufen?"],
   "bd119eaca90fe559": ["Abgemeldet werden: ", ["clients"], "."],
-  "33a463528e3f883a": "Auch unbenutzte Kopplungslinks funktionieren dann nicht mehr."
+  "33a463528e3f883a": "Auch unbenutzte Kopplungslinks funktionieren dann nicht mehr.",
+  "61dcc4eb4e4ea337": "Das Modell konnte nicht gelöscht werden"
 }

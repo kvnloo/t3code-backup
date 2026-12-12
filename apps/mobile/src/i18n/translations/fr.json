@@ -7935,5 +7935,6 @@
   "92a87c41f8368428": "T3 Code ne peut pas déterminer si vous utilisez actuellement cet appareil. Pour le révoquer, ouvrez l’un de ces environnements.",
   "24c2ed79ad9fe161": ["Révoquer tous les autres clients sur ", ["environment"], " ?"],
   "bd119eaca90fe559": ["Seront déconnectés : ", ["clients"], "."],
-  "33a463528e3f883a": "Les liens d’appairage non utilisés cessent aussi de fonctionner."
+  "33a463528e3f883a": "Les liens d’appairage non utilisés cessent aussi de fonctionner.",
+  "61dcc4eb4e4ea337": "Impossible de supprimer le modèle"
 }

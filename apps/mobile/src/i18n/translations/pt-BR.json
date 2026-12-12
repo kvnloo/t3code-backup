@@ -7879,5 +7879,6 @@
   "92a87c41f8368428": "O T3 Code não consegue saber se este é o dispositivo que você está usando. Para revogá-lo, abra um destes ambientes.",
   "24c2ed79ad9fe161": ["Revogar todos os outros clientes em ", ["environment"], "?"],
   "bd119eaca90fe559": ["Serão desconectados: ", ["clients"], "."],
-  "33a463528e3f883a": "Os links de pareamento não usados também deixam de funcionar."
+  "33a463528e3f883a": "Os links de pareamento não usados também deixam de funcionar.",
+  "61dcc4eb4e4ea337": "Não foi possível excluir o modelo"
 }
