@@ -325,7 +325,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         ...started,
         headSha: "abc123",
         failedChecks: ["lint"],
-        failedJobIds: ["7"],
+        failedAttemptIds: ["7"],
         wakes: 1,
       };
       yield* orchestrator.dispatch({
@@ -393,7 +393,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         watching: true,
       });
       assert.isTrue((yield* watchOf)?.checksPending);
-      assert.deepEqual((yield* watchOf)?.failedJobIds, ["7"]);
+      assert.deepEqual((yield* watchOf)?.failedAttemptIds, ["7"]);
     }),
   );
 
@@ -876,14 +876,13 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         yield* Deferred.await(following);
         yield* Queue.take(detailReads);
 
-        const run = "https://github.com/pingdotgg/t3code/actions/runs/123";
         const lint = {
           name: "lint",
           status: "failure" as const,
           description: null,
           required: true,
         };
-        checks = [{ ...lint, url: `${run}/job/7` }];
+        checks = [{ ...lint, attemptId: "CR_7", url: null }];
         status = "failed";
         yield* Queue.offer(events, undefined);
         // The clock never moves, so no sweep can be the one that reads the failure.
@@ -900,7 +899,7 @@ it.layer(layerTest)("PullRequestWatchReactor", (it) => {
         assert.include(woken[0]!.notification?.summary ?? "", "failed");
 
         // A failed retry outside the first page leaves the fingerprint unchanged.
-        checks = [{ ...lint, url: `${run}/job/8` }];
+        checks = [{ ...lint, attemptId: "CR_8", url: null }];
         yield* TestClock.adjust("12 minutes");
         yield* reactor.sweep;
         yield* worker.drain();
