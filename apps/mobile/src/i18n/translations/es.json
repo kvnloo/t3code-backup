@@ -14402,5 +14402,16 @@
     "»."
   ],
   "1d39176684bf17b3": "No se pudieron insertar las instrucciones de la habilidad. Elige un archivo de habilidad local completo y legible.",
-  "184a922d82984a2b": "Estas instrucciones de la habilidad harían que el mensaje fuera demasiado largo para enviarlo. Acorta el borrador o elige una habilidad más corta."
+  "184a922d82984a2b": "Estas instrucciones de la habilidad harían que el mensaje fuera demasiado largo para enviarlo. Acorta el borrador o elige una habilidad más corta.",
+  "dbbcf7a83420a072": "La fusión automática escribe este mensaje cuando pasen las comprobaciones.",
+  "7a3e5ffca654808d": "La fusión escribe este mensaje en lugar del predeterminado del host.",
+  "adfaeb2835e59f90": "Llegaron commits nuevos desde que abriste esta página. Actualiza para revisarlos.",
+  "53cd2cfbc47f3754": "Cargando el mensaje predeterminado…",
+  "fe61fc4ebc5c45c6": "Título",
+  "5cb570b80eb2de14": "Descripción extendida",
+  "e2308f51e089a1a7": "Opcional",
+  "e4e3ee55c2f9a5f9": "Editar mensaje de commit…",
+  "e90e33bd3672ccf6": "Título del commit",
+  "087be4f220cd9c0d": "Activando…",
+  "6918728f87efdcf5": "Fusionando…"
 }
