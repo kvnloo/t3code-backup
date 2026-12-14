@@ -1,6 +1,10 @@
+import { groupReturnAt } from "@t3tools/shared/threadSort";
+import { pendingSubagentRequestsByThread } from "@t3tools/shared/threadChildRequests";
 import type { ProjectThreadAwarenessV2Input } from "@t3tools/shared/agentAwareness";
 import {
   isIntermediateCheckpointBaseline,
+  isListedThreadLineage,
+  isDelegatedAppThread,
   findProviderHandoffAtRewindBoundary,
   applyOrchestrationV2ThreadVisit,
   pendingGuestMessageCount,
@@ -111,6 +115,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -284,6 +289,8 @@ export type ProjectionSettlementCandidate = Pick<
     readonly latestResumingMessageAt: DateTime.Utc | null;
   };
 
+const isoMillis = (iso: string) => DateTime.toEpochMillis(DateTime.makeUnsafe(iso));
+
 const epochMillis = (value: DateTime.Utc | null | undefined) =>
   value == null ? null : DateTime.toEpochMillis(value);
 
@@ -318,6 +325,40 @@ export function isSnoozed(
     thread.status === "failed" &&
     (snoozedAtMs === null || (completedAtMs !== null && completedAtMs > snoozedAtMs));
   return !wokeOnError;
+}
+
+// A background task that asks for attention after snooze wakes its sidebar row.
+export function isSnoozedGroupMember(member: OrchestrationV2ThreadShell, nowMs: number) {
+  const snoozedAt = member.snoozedAt;
+  return (
+    isSnoozed(member, nowMs) &&
+    !(member.pendingBackgroundTasks ?? []).some(
+      (task) =>
+        task.needsUserAction === true &&
+        (snoozedAt == null ||
+          task.needsUserActionAt === undefined ||
+          !Option.exists(DateTime.make(task.needsUserActionAt), (at) =>
+            DateTime.isLessThanOrEqualTo(at, snoozedAt),
+          )),
+    )
+  );
+}
+
+// Even a hidden member can anchor the group. Repeating a move can refresh its timestamp
+// without changing the key, which changes the effective order with Working enabled.
+export function groupOrderAnchor(thread: OrchestrationV2ThreadShell) {
+  return {
+    id: thread.id,
+    activeOrderKey: thread.activeOrderKey ?? null,
+    activeOrderAt: epochMillis(thread.activeOrderAt),
+    unsettledAt: epochMillis(thread.unsettledAt),
+  };
+}
+
+export interface SidebarGroup {
+  readonly context: readonly OrchestrationV2ThreadShell[];
+  readonly members: readonly OrchestrationV2ThreadShell[];
+  readonly needsRemoteAttentionState: boolean;
 }
 
 const ProjectionCheckpointContext = Schema.Struct({
@@ -669,6 +710,8 @@ export interface ActiveShellIndexEntry extends Pick<
   | "pinOrderKey"
   | "snoozedUntil"
 > {
+  readonly group?: { readonly id: string } | null | undefined;
+  readonly createdAt: DateTime.Utc;
   /** False only when no run, request, work item, or watch can make the shell live. */
   readonly mayBeLive: boolean;
   /** Whether it delegated a task to a linked environment, whose clients nest that task under it. */
@@ -806,6 +849,9 @@ export interface ProjectionStoreV2Shape {
     { readonly threads: ReadonlyArray<AgentAwarenessThread> },
     ProjectionStoreV2Error
   >;
+  readonly getSidebarGroup: (
+    groupId: string,
+  ) => Effect.Effect<SidebarGroup, ProjectionStoreV2Error>;
   readonly getShellSnapshot: (
     options?: ShellSnapshotOptions,
   ) => Effect.Effect<OrchestrationV2ThreadShellSnapshot, ProjectionStoreV2Error>;
@@ -1534,6 +1580,8 @@ export type AgentAwarenessThread = ProjectThreadAwarenessV2Input["thread"] &
   >;
 
 type ShellThreadRow = {
+  readonly group_id: string | null;
+  readonly created_at: string;
   readonly thread_id: string;
   readonly payload_json: string;
   readonly inherits_history: number;
@@ -1622,6 +1670,7 @@ const shellIndexLineage = (row: {
   readonly parent_thread_id: string | null;
   readonly root_thread_id: string;
   readonly side_chat: number | null;
+  readonly workflow_step: number | null;
 }): OrchestrationV2ThreadShell["lineage"] => ({
   parentThreadId: row.parent_thread_id === null ? null : ThreadId.make(row.parent_thread_id),
   relationshipToParent:
@@ -1630,8 +1679,12 @@ const shellIndexLineage = (row: {
       : null,
   rootThreadId: ThreadId.make(row.root_thread_id),
   ...(row.side_chat === null ? {} : { sideChat: row.side_chat === 1 }),
+  ...(row.workflow_step === 1 ? { workflowStep: true } : {}),
 });
 
+const encodeGroupOrigins = Schema.encodeSync(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
+);
 const encodeIdList = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 // Empty filters still scan SQLite rows; short-circuit them, including turnItemTypes: [].
@@ -3102,6 +3155,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 provider_thread_id = excluded.provider_thread_id,
                 status = excluded.status,
                 requested_at = excluded.requested_at,
+                request_out_of_order = CASE
+                  WHEN requested_at <> excluded.requested_at OR ordinal <> excluded.ordinal
+                    OR thread_id <> excluded.thread_id THEN 1
+                  ELSE request_out_of_order END,
+                before_rollback_completed_at = CASE
+                  WHEN excluded.status = 'rolled_back' AND status <> 'rolled_back' THEN completed_at
+                  ELSE before_rollback_completed_at END,
                 completed_at = excluded.completed_at,
                 payload_json = ${keepRecordedRunOutput(
                   keepRecordedRunField(
@@ -10881,11 +10941,30 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
       )`;
     };
-    // The newest run not held or outlived before it started, matching latestUnheldRun.
-    const presentedShellRunId = (threadId: Statement.Fragment) => sql`(
+    // Request time sets the historical cutoff. Among eligible runs, ordinal matches
+    // the live shell. The time index bounds the scan past newer requests.
+    const presentedShellRunId = (threadId: Statement.Fragment, asOf?: Statement.Fragment) => sql`(
       SELECT candidate.run_id
       FROM orchestration_v2_projection_runs candidate
       WHERE candidate.thread_id = ${threadId}
+        ${
+          asOf === undefined
+            ? sql``
+            : sql`
+          AND candidate.ordinal <= CASE WHEN EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_runs
+            WHERE thread_id = ${threadId} AND request_out_of_order = 1
+          ) THEN (
+            SELECT MAX(cutoff.ordinal)
+            FROM orchestration_v2_projection_runs cutoff INDEXED BY orchestration_v2_projection_runs_group_origin_idx
+            WHERE cutoff.thread_id = ${threadId} AND julianday(cutoff.requested_at) <= julianday(${asOf})
+          ) ELSE (
+            SELECT cutoff.ordinal FROM orchestration_v2_projection_runs cutoff
+            WHERE cutoff.thread_id = ${threadId} AND julianday(cutoff.requested_at) <= julianday(${asOf})
+            ORDER BY julianday(cutoff.requested_at) DESC, cutoff.ordinal DESC LIMIT 1
+          ) END
+          AND julianday(candidate.requested_at) <= julianday(${asOf})`
+        }
         AND NOT (
           candidate.status = 'queued'
           AND json_extract(candidate.payload_json, '$.queueHeld') IS 1
@@ -11010,6 +11089,14 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               t.thread_id,
               t.payload_json,
               ${inheritsShellHistory} AS inherits_history,
+              CASE WHEN t.archived_at IS NULL
+                AND json_extract(t.payload_json, '$.group.id') IS NOT NULL
+                AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
+                AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
+                AND json_extract(t.payload_json, '$.lineage.workflowStep') IS NOT 1
+                AND json_extract(t.payload_json, '$.delegatedFrom') IS NULL
+              THEN json_extract(t.payload_json, '$.group.id') END AS group_id,
+              json_extract(t.payload_json, '$.createdAt') AS created_at,
               json_extract(t.payload_json, '$.worktreePath') AS worktree_path,
               presented.run_id AS latest_run_id,
               presented.status AS latest_run_status,
@@ -11198,7 +11285,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             WHERE t.deleted_at IS NULL${
               listedOnly
                 ? sql` AND json_extract(t.payload_json, '$.lineage.relationshipToParent') IS NOT 'subagent'
-                    AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1`
+                    AND json_extract(t.payload_json, '$.lineage.sideChat') IS NOT 1
+                    AND json_extract(t.payload_json, '$.lineage.workflowStep') IS NOT 1`
                 : sql``
             }${threadId === undefined ? sql`` : sql` AND t.thread_id = ${threadId}`}${
               projectId === undefined ? sql`` : sql` AND t.project_id = ${projectId}`
@@ -11231,9 +11319,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                     THEN lower(rtrim(replace(trim(json_extract(t.payload_json, '$.worktreePath')), '\\', '/'), '/'))
                   END = lower(rtrim(replace(trim(${worktreePath}), '\\', '/'), '/'))`
             }${threadIds === undefined ? sql`` : sql` AND t.thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))`}${
-              groupId === undefined
-                ? sql``
-                : sql` AND json_extract(t.payload_json, '$.group.id') = ${groupId}`
+              groupId === undefined ? sql`` : sql` AND ${indexedField("$.group.id")} = ${groupId}`
             }
             ORDER BY t.updated_at ASC, t.thread_id ASC
           `;
@@ -11480,7 +11566,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return { providerThreadsByThreadId, pendingTurnItemsByThreadId };
     });
 
-    // Migration 98 indexes these exact expressions, so the read takes them from the index instead
+    // The shell and group indexes use these exact expressions, so reads use the index instead
     // of parsing every active thread's payload. Changing one here needs a matching index change.
     const indexedField = (path: string, read: "json_extract" | "json_type" = "json_extract") =>
       sql.literal(
@@ -11988,14 +12074,72 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     const shellSnapshotReadError = (cause: unknown) =>
       new ProjectionStoreReadError({ threadId: ThreadId.make("thread:shell"), cause });
 
+    // A later run or rollback can hide the return that fixed the group's position. Recover those
+    // returns in one indexed query per batch, only for groups that need them.
+    const readGroupOrigins = Effect.fn("ProjectionStore.readGroupOrigins")(function* (
+      groups: Map<string, ShellThreadRow[]>,
+    ) {
+      const origins = new Map<string, string>();
+      for (const rows of groups.values()) {
+        if (rows.length < 2) continue;
+        const [first, second] = rows.sort(
+          (a, b) =>
+            isoMillis(a.created_at) - isoMillis(b.created_at) ||
+            a.thread_id.localeCompare(b.thread_id),
+        );
+        if (
+          first?.latest_run_requested_at &&
+          second &&
+          (isoMillis(first.latest_run_requested_at) > isoMillis(second.created_at) ||
+            (first.latest_run_status === "rolled_back" &&
+              first.latest_run_completed_at &&
+              isoMillis(first.latest_run_completed_at) > isoMillis(second.created_at)))
+        )
+          origins.set(first.thread_id, second.created_at);
+      }
+      const result = new Map<string, NonNullable<OrchestrationV2ThreadShell["groupOrigin"]>>();
+      if (!origins.size) return result;
+      const rows = yield* sql<{
+        thread_id: string;
+        formed_at: string;
+        requested_at: string | null;
+        completed_at: string | null;
+      }>`
+        SELECT origin.key AS thread_id, origin.value AS formed_at, prior.requested_at,
+          CASE WHEN julianday(prior.completed_at) > julianday(origin.value)
+            THEN COALESCE(prior.before_rollback_completed_at, prior.completed_at)
+            ELSE prior.completed_at END AS completed_at
+        FROM json_each(${encodeGroupOrigins(Object.fromEntries(origins))}) origin
+        LEFT JOIN orchestration_v2_projection_runs prior
+          ON prior.run_id = ${presentedShellRunId(sql.literal("origin.key"), sql.literal("origin.value"))}
+      `;
+      for (const row of rows) {
+        const formedAt = isoMillis(row.formed_at);
+        const requestedAt = row.requested_at ? isoMillis(row.requested_at) : 0;
+        const completedAt = row.completed_at ? isoMillis(row.completed_at) : 0;
+        result.set(row.thread_id, {
+          formedAt,
+          returnedAt: groupReturnAt(formedAt, requestedAt, completedAt),
+        });
+      }
+      return result;
+    });
+
     const readShellRows = Effect.fn("ProjectionStore.readShellRows")(function* (
       threadRows: ReadonlyArray<ShellThreadRow>,
+      includeGroupOrigins = false,
     ) {
       if (threadRows.length === 0) return null;
+      const groups = new Map<string, ShellThreadRow[]>();
       const threadIds: Array<ThreadId> = [];
       const forkIds: Array<ThreadId> = [];
       const activeRunIds: Array<string> = [];
       for (const row of threadRows) {
+        if (includeGroupOrigins && row.group_id != null) {
+          const members = groups.get(row.group_id);
+          if (members) members.push(row);
+          else groups.set(row.group_id, [row]);
+        }
         const id = ThreadId.make(row.thread_id);
         threadIds.push(id);
         if (row.inherits_history === 1) forkIds.push(id);
@@ -12006,6 +12150,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const forkRows = forkIds.length === 0 ? [] : yield* selectShellForkRows(forkIds);
       return {
         threadRows,
+        groupOrigins: yield* readGroupOrigins(groups),
         forkRows,
         runRows: forkRows.length === 0 ? [] : yield* selectShellForkRuns(forkRows),
         shellItemCountRows: yield* selectShellItemCounts(threadIds),
@@ -12042,13 +12187,16 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             id = fork.sourceId;
           }
         }
-        shells.push(shellFromState({ state, visibleItemCount }));
+        const shell = shellFromState({ state, visibleItemCount });
+        const groupOrigin = rows.groupOrigins.get(row.thread_id);
+        shells.push(groupOrigin ? { ...shell, groupOrigin } : shell);
       }
       return shells;
     });
 
     const readShellSnapshotRows = Effect.fn("ProjectionStore.readShellSnapshotRows")(function* (
       options: ShellSnapshotOptions | undefined,
+      includeGroupOrigins: boolean,
     ) {
       const worktreePath = options?.worktreePath;
       const worktreeKey =
@@ -12059,7 +12207,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           (row.worktree_path !== null &&
             normalizeProjectPathForComparison(row.worktree_path) === worktreeKey),
       );
-      const rows = yield* readShellRows(targetThreadRows);
+      const rows = yield* readShellRows(targetThreadRows, includeGroupOrigins);
       const sequenceRows = yield* sql<{ readonly snapshot_sequence: number | null }>`
         SELECT MAX(sequence) AS snapshot_sequence
         FROM orchestration_events
@@ -12083,7 +12231,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     }, Effect.mapError(shellSnapshotReadError));
 
     const readShellSnapshot: ProjectionStoreV2Shape["readShellSnapshot"] = (options) =>
-      readShellSnapshotRows(options).pipe(
+      readShellSnapshotRows(options, options?.location === "active" && !options.familyOf).pipe(
         Effect.mapError(shellSnapshotReadError),
         Effect.map(decodeShellSnapshot),
       );
@@ -12209,6 +12357,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                   AND t.archived_at IS NULL
                   AND ${indexedField("$.lineage.relationshipToParent")} IS NOT 'subagent'
                   AND ${indexedField("$.lineage.sideChat")} IS NOT 1
+                  AND ${indexedField("$.lineage.workflowStep")} IS NOT 1
                   AND (
                     ${mayBeLiveSql}
                     OR EXISTS (
@@ -12336,8 +12485,70 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
 
     const getShellSnapshot: ProjectionStoreV2Shape["getShellSnapshot"] = (options) =>
       sql
-        .withTransaction(readShellSnapshotRows(options))
+        // A live update batch can omit the member that defines formation. Leave the
+        // subscriber snapshot's origin intact until the next complete read.
+        .withTransaction(
+          readShellSnapshotRows(
+            options,
+            options?.threadIds === undefined &&
+              options?.projectId === undefined &&
+              options?.worktreePath === undefined &&
+              options?.familyOf === undefined &&
+              !options?.unsettledOnly,
+          ),
+        )
         .pipe(Effect.mapError(shellSnapshotReadError), Effect.flatMap(decodeShellSnapshot));
+
+    const getSidebarGroup = Effect.fn("ProjectionStore.getSidebarGroup")(
+      function* (groupId: string) {
+        const snapshot = yield* Effect.flatten(readShellSnapshot({ location: "active", groupId }));
+        const context = snapshot.threads.filter(
+          (thread) => isListedThreadLineage(thread.lineage) && !isDelegatedAppThread(thread),
+        );
+        // Children have no group. Only snoozed parents need their family's pending requests.
+        const families: OrchestrationV2ThreadShell[] = [];
+        const roots = new Set<ThreadId>();
+        const startedAt = DateTime.toEpochMillis(yield* DateTime.now);
+        for (const member of context) {
+          if (
+            member.settledOverride === "settled" ||
+            roots.has(member.lineage.rootThreadId) ||
+            !isSnoozedGroupMember(member, startedAt)
+          )
+            continue;
+          roots.add(member.lineage.rootThreadId);
+          const family = yield* Effect.flatten(
+            readShellSnapshot({ location: "active", familyOf: member.id }),
+          );
+          families.push(...family.threads);
+        }
+        const requests = pendingSubagentRequestsByThread(families);
+        const now = roots.size === 0 ? startedAt : DateTime.toEpochMillis(yield* DateTime.now);
+        const unsettled = context.filter((thread) => thread.settledOverride !== "settled");
+        const members = unsettled.filter(
+          (thread) => requests.has(thread.id) || !isSnoozedGroupMember(thread, now),
+        );
+        // The combined sidebar sees remote approvals. Only report uncertainty when
+        // such an approval could actually wake one of this group's hidden parents.
+        let needsRemoteAttentionState = false;
+        if (members.length < unsettled.length) {
+          const tasks = yield* getOpenRemoteDelegatedTasks;
+          const possible = pendingSubagentRequestsByThread(
+            families,
+            tasks.map(({ parentThreadId }) => ({ parentThreadId, request: "approval" })),
+          );
+          needsRemoteAttentionState = unsettled.some(
+            (thread) =>
+              !requests.has(thread.id) &&
+              isSnoozedGroupMember(thread, now) &&
+              possible.has(thread.id),
+          );
+        }
+        return { context, members, needsRemoteAttentionState };
+      },
+      sql.withTransaction,
+      Effect.mapError(shellSnapshotReadError),
+    );
 
     const listActiveSubagentThreadIds = Effect.fn("ProjectionStore.listActiveSubagentThreadIds")(
       function* () {
@@ -12374,10 +12585,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       const rows = yield* sql<{
         readonly thread_id: string;
         readonly project_id: string;
+        readonly group_id: string | null;
+        readonly created_at: string;
         readonly relationship_to_parent: string | null;
         readonly parent_thread_id: string | null;
         readonly root_thread_id: string;
         readonly side_chat: number | null;
+        readonly workflow_step: number | null;
         readonly delegated_from_environment_id: string | null;
         readonly delegated_from_thread_id: string | null;
         readonly delegated_from_title: string | null;
@@ -12392,10 +12606,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         SELECT
           t.thread_id,
           t.project_id,
+          ${indexedField("$.group.id")} AS group_id,
+          ${indexedField("$.createdAt")} AS created_at,
           ${indexedField("$.lineage.relationshipToParent")} AS relationship_to_parent,
           ${indexedField("$.lineage.parentThreadId")} AS parent_thread_id,
           ${indexedField("$.lineage.rootThreadId")} AS root_thread_id,
           ${indexedField("$.lineage.sideChat")} AS side_chat,
+          ${indexedField("$.lineage.workflowStep")} AS workflow_step,
           ${indexedField("$.delegatedFrom.environmentId")} AS delegated_from_environment_id,
           ${indexedField("$.delegatedFrom.threadId")} AS delegated_from_thread_id,
           ${indexedField("$.delegatedFrom.title")} AS delegated_from_title,
@@ -12425,6 +12642,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         id: ThreadId.make(row.thread_id),
         projectId: ProjectId.make(row.project_id),
         lineage: shellIndexLineage(row),
+        createdAt: DateTime.makeUnsafe(row.created_at),
+        ...(row.group_id == null ? {} : { group: { id: row.group_id } }),
         ...(row.delegated_from_environment_id === null || row.delegated_from_thread_id === null
           ? {}
           : {
@@ -12491,10 +12710,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         id: ThreadId.make(row.thread_id),
         projectId: ProjectId.make(row.project_id),
         title: row.title,
-        lineage: {
-          ...shellIndexLineage(row),
-          ...(row.workflow_step === 1 ? { workflowStep: true } : {}),
-        },
+        lineage: shellIndexLineage(row),
         ...(row.delegated_from_environment_id === null || row.delegated_from_thread_id === null
           ? {}
           : {
@@ -12583,6 +12799,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND t.archived_at IS NULL
           AND ${field("$.lineage.relationshipToParent")} IS NOT 'subagent'
           AND ${field("$.lineage.sideChat")} IS NOT 1
+          AND ${field("$.lineage.workflowStep")} IS NOT 1
           AND ${field("$.settledOverride")} = 'settled'
           ${projectIds === undefined ? sql`` : sql`AND t.project_id IN ${sql.in(projectIds)}`}
       `;
@@ -12643,6 +12860,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       }),
       applyStoredEvents,
       getAgentAwarenessSnapshot: readOnReader(getAgentAwarenessSnapshot),
+      getSidebarGroup: readOnReader(getSidebarGroup),
       getShellSnapshot: readOnReader(getShellSnapshot),
       getPullRequestSnapshot: readOnReader(getPullRequestSnapshot),
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),

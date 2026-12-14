@@ -157,6 +157,8 @@ const assertShellIndexCoversShells = Effect.fnUntraced(function* () {
   const trimmed = (
     row: Pick<
       ProjectionStore.ActiveShellIndexEntry,
+      | "createdAt"
+      | "group"
       | "id"
       | "projectId"
       | "lineage"
@@ -169,6 +171,8 @@ const assertShellIndexCoversShells = Effect.fnUntraced(function* () {
   ) => ({
     id: row.id,
     projectId: row.projectId,
+    groupId: row.group?.id,
+    createdAt: iso(row.createdAt),
     lineage: row.lineage,
     settledOverride: row.settledOverride,
     settledAt: iso(row.settledAt),
@@ -3224,6 +3228,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
       readonly settledDay: number | null;
       readonly project?: string;
       readonly subagent?: boolean;
+      readonly workflowStep?: boolean;
       readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
       readonly archived?: boolean;
       readonly snoozedUntilDay?: number;
@@ -3250,6 +3255,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
             parentThreadId: input.subagent === true ? id("b") : null,
             relationshipToParent: input.subagent === true ? "subagent" : null,
             rootThreadId: input.subagent === true ? id("b") : id(input.name),
+            ...(input.workflowStep && { workflowStep: true }),
           },
           delegatedFrom: input.delegatedFrom,
           forkedFrom: null,
@@ -3271,6 +3277,7 @@ it.effect("SQL list older settled threads below a cursor", () =>
     yield* createThread({ name: "recent", settledDay: 20 });
     yield* createThread({ name: "unsettled", settledDay: null });
     yield* createThread({ name: "child", settledDay: 1, subagent: true });
+    yield* createThread({ name: "step", settledDay: 3, project: "project:b", workflowStep: true });
     yield* createThread({
       name: "remote",
       project: "project:b",

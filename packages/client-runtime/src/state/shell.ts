@@ -11,6 +11,7 @@ import {
   type ThreadId,
   type ThreadPullRequestLink,
 } from "@t3tools/contracts";
+import { groupReturnAt, hidesGroupReturn, shellGroupAnchors } from "@t3tools/shared/threadSort";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -115,6 +116,62 @@ export const EMPTY_SHELL_STATE: EnvironmentShellState = {
   generation: 0,
   removedAt: EMPTY_REMOVALS,
 };
+
+function reconcileGroupOrigins(
+  previous: OrchestrationV2ShellSnapshot,
+  next: OrchestrationV2ShellSnapshot,
+  deltas: readonly ShellStreamEvent[],
+) {
+  if (previous.threads === next.threads) return next;
+  const mayChangeGroup = deltas.some(
+    (delta) =>
+      delta.kind === "thread.updated" ||
+      delta.kind === "thread.removed" ||
+      (delta.kind === "thread.patched" &&
+        (delta.location !== "active" ||
+          delta.patch.group !== undefined ||
+          delta.patch.status === "rolled_back" ||
+          delta.patch.latestRunRequestedAt !== undefined ||
+          delta.patch.settledOverride !== undefined)),
+  );
+  if (!mayChangeGroup) return next;
+  const omitted = previous.olderSettled?.groupIds;
+  const before = shellGroupAnchors(previous.threads);
+  const recovered = new Map<ThreadId, OrchestrationV2ThreadShell>();
+  for (const [id, { first, second, unsettled }] of shellGroupAnchors(next.threads)) {
+    if (!unsettled) continue;
+    const old = before.get(id);
+    const changed = !old?.unsettled || old.first.id !== first.id || old.second?.id !== second?.id;
+    // A paged-out member can become one of the first two when a group reopens or loses one.
+    if (changed && (!old?.unsettled || old.second) && (omitted === null || omitted?.includes(id)))
+      return null;
+    if (!second || !first.latestRunRequestedAt) continue;
+    const formedAt = DateTime.toEpochMillis(second.createdAt);
+    if (first.groupOrigin?.formedAt === formedAt || !hidesGroupReturn(first, formedAt)) continue;
+    // A new run or rollback can hide the original return even with Working off.
+    // Reuse the previous shell when it still has that run.
+    if (changed) return null;
+    if (
+      DateTime.toEpochMillis(first.latestRunRequestedAt) <= formedAt &&
+      (old.first.latestRunId !== first.latestRunId || !old.first.latestRunCompletedAt)
+    )
+      return null;
+    const requestedAt = old.first.latestRunRequestedAt
+      ? DateTime.toEpochMillis(old.first.latestRunRequestedAt)
+      : 0;
+    if (requestedAt > formedAt) continue;
+    const completedAt = old.first.latestRunCompletedAt
+      ? DateTime.toEpochMillis(old.first.latestRunCompletedAt)
+      : 0;
+    recovered.set(first.id, {
+      ...first,
+      groupOrigin: { formedAt, returnedAt: groupReturnAt(formedAt, requestedAt, completedAt) },
+    });
+  }
+  return recovered.size
+    ? { ...next, threads: next.threads.map((row) => recovered.get(row.id) ?? row) }
+    : next;
+}
 
 function shellStatusForSnapshot(
   snapshot: Option.Option<OrchestrationV2ShellSnapshot>,
@@ -536,14 +593,18 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
     const receivedAtMs = yield* Clock.currentTimeMillis;
     const flushDeltas = () => {
       if (deltas.length > 0 && Option.isSome(next.snapshot)) {
-        const applied = applyShellStreamEventsWithStatus(next.snapshot.value, deltas);
-        if (applied.missingPatchTarget) {
+        const previous = next.snapshot.value;
+        const applied = applyShellStreamEventsWithStatus(previous, deltas);
+        const snapshot = applied.missingPatchTarget
+          ? null
+          : reconcileGroupOrigins(previous, applied.snapshot, deltas);
+        if (!snapshot) {
           snapshotRequired = true;
           deltas = [];
           return;
         }
         const appliedSequence = applied.snapshot.snapshotSequence;
-        let sequence = next.snapshot.value.snapshotSequence;
+        let sequence = previous.snapshotSequence;
         let removedAt: Map<ThreadId, number> | undefined;
         for (const delta of deltas) {
           if (delta.sequence <= sequence || delta.sequence > appliedSequence) continue;
@@ -583,7 +644,7 @@ export const makeEnvironmentShellState = Effect.fn("EnvironmentShellState.make")
         next = {
           ...next,
           removedAt: removedAt ?? next.removedAt,
-          snapshot: Option.some(applied.snapshot),
+          snapshot: Option.some(snapshot),
           status: waiting ? "synchronizing" : "live",
           error: Option.none(),
         };

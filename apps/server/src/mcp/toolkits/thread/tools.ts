@@ -82,11 +82,21 @@ const commandTool = {
 const ThreadGroupTool = Tool.make("t3_thread_group", {
   ...commandTool,
   description:
-    "Put a thread in a group, or take it out. Omit `threadId` for this thread. `group` needs `group` {id, name}: threads that share an id form one group across projects and machines. Reuse a group that `t3_thread_list` shows, or use a new UUID and a short topic name. To organize loose threads, list with `allProjects` and group only threads that have no group. A thread in another group needs `ungroup` first.",
+    "Group loose threads by {id,name} from t3_thread_list or new UUID. Ungroup before moving. read_order(groupId) uses local pins and members. Reorder Active with all IDs. Default working, manual if Working off, boring read-only.",
+  success: Schema.Union([
+    OrchestrationV2DispatchCommandResult,
+    Schema.Struct({
+      section: Schema.Literals(["active", "pinned"]),
+      orderedThreadIds: Schema.Array(ThreadId),
+    }),
+  ]),
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     threadId: Schema.optional(ThreadId),
-    action: Schema.Literals(["group", "ungroup"]),
+    action: Schema.Literals(["group", "ungroup", "read_order", "reorder"]),
+    groupId: Schema.optional(ThreadGroup.fields.id),
+    sidebar: Schema.optional(ThreadManagementService.SidebarOrder),
+    orderedThreadIds: Schema.optional(Schema.Array(ThreadId)),
     group: Schema.optional(ThreadGroup),
   }),
 })

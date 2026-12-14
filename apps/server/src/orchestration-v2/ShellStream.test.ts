@@ -378,23 +378,30 @@ describe("omitOlderSettledShells", () => {
         sideChat: true,
       },
     });
+    const group = { id: "active", name: "Active" };
     const result = omit([
       ...newest,
       sideChat,
-      row("old", 30),
+      row("old", 30, { group: { id: "done", name: "Done" } }),
+      row("middle", 30, { group, createdAt: DateTime.makeUnsafe(3 * DAY) }),
+      row("origin", 40, { group, createdAt: DateTime.makeUnsafe(DAY) }),
+      row("second", 35, { group, createdAt: DateTime.makeUnsafe(2 * DAY) }),
       row("b-old", 40),
-      row("unsettled", null),
+      row("unsettled", null, { group, createdAt: DateTime.makeUnsafe(4 * DAY) }),
     ]);
     expect(result.threads.map((thread) => thread.id)).toEqual([
       ...newest.map((thread) => thread.id),
       "side-chat",
+      "origin",
+      "second",
       "unsettled",
     ]);
     expect(result.olderSettled).toEqual({
       before: DateTime.formatIso(DateTime.makeUnsafe(100 * DAY - 2.4 * DAY)),
       asOfSequence: 7,
+      groupIds: ["done", "active"],
       counts: [
-        { projectId: "project-a", count: 1 },
+        { projectId: "project-a", count: 4 },
         { projectId: "project-b", count: 1 },
       ],
     });
@@ -418,7 +425,7 @@ describe("omitOlderSettledShells", () => {
         settledOverride: null,
         settledAt: null,
       }),
-      row("side-chat-parent", 30),
+      row("side-chat-parent", 30, { group: { id: "retained", name: "Retained" } }),
       row("side-chat", null, {
         lineage: {
           parentThreadId: ThreadId.make("side-chat-parent"),
@@ -438,6 +445,7 @@ describe("omitOlderSettledShells", () => {
       "side-chat",
     ]);
     expect(result.olderSettled.counts).toEqual([{ projectId: "project-a", count: 5 }]);
+    expect(result.olderSettled.groupIds).toBeUndefined();
   });
 });
 
