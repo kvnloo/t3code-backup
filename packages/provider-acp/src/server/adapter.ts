@@ -2,6 +2,8 @@ import { makeVoiceDecoder, hasM4aHeader } from "@t3tools/shared/m4a";
 import { encodeSpeechWav } from "@t3tools/shared/speech";
 import {
   type ChatAttachment,
+  type T3McpToolApproval,
+  hasT3McpToolApproval,
   type MessageId,
   type ModelSelection,
   type OrchestrationV2ConversationMessage,
@@ -652,6 +654,10 @@ export interface AcpAdapterFlavor {
     policy: ProviderAdapter.ProviderAdapterRuntimePolicy,
     request: EffectAcpSchema.RequestPermissionRequest,
   ) => AcpPermissionDisposition;
+  /** Returns the exact built-in tool, resolving any proxy before offering a project grant. */
+  readonly projectApprovalTool?: (
+    request: EffectAcpSchema.RequestPermissionRequest,
+  ) => string | undefined;
   readonly approvalOptions?: (
     request: EffectAcpSchema.RequestPermissionRequest,
   ) => ReadonlyArray<ProviderApprovalOption>;
@@ -1932,11 +1938,16 @@ function selectPermissionOptionId(
 ): string | undefined {
   const optionIdOfKind = (kind: EffectAcpSchema.PermissionOption["kind"]) =>
     request.options.find((option) => option.kind === kind)?.optionId;
-  if (decision === "acceptForSession") {
-    // Agents may offer only allow_once, and answering "cancelled" would stop the turn the user approved.
-    return optionIdOfKind("allow_always") ?? optionIdOfKind("allow_once");
+  switch (decision) {
+    case "acceptForSession":
+      return optionIdOfKind("allow_always") ?? optionIdOfKind("allow_once");
+    // Only T3 saves project approvals. A stale response can approve at most this call.
+    case "acceptAlways":
+    case "accept":
+      return optionIdOfKind("allow_once");
+    case "decline":
+      return optionIdOfKind("reject_once");
   }
-  return optionIdOfKind(decision === "accept" ? "allow_once" : "reject_once");
 }
 
 // Prefer allow-once; allow-always can persist beyond the session.
@@ -2700,6 +2711,7 @@ type PendingRuntimeRequest = {
   | {
       readonly type: "approval";
       readonly decision: Deferred.Deferred<ProviderApprovalDecision>;
+      readonly saveApproval: Effect.Effect<void>;
     }
   | {
       readonly type: "user_input";
@@ -9066,9 +9078,40 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           return context;
         });
 
+        const projectToolApproval = Effect.fnUntraced(function* (
+          context: ActiveAcpTurn,
+          params: EffectAcpSchema.RequestPermissionRequest,
+          approvalOptions: ReadonlyArray<ProviderApprovalOption> | undefined,
+        ) {
+          const tool = flavor.projectApprovalTool?.(params);
+          if (
+            tool === undefined ||
+            !approvalOptions?.some((option) => option.decision === "accept") ||
+            approvalOptions.some((option) => option.warning) ||
+            params.sessionId !== (yield* Ref.get(activeSessionId))
+          )
+            return undefined;
+          const session = yield* mcpSessions.read(context.input.threadId);
+          const projectId = context.input.appThread.projectId;
+          if (
+            session?.providerInstanceId !== options.instanceId ||
+            (session.mcpProject !== undefined && session.mcpProject.id !== projectId)
+          )
+            return undefined;
+          return {
+            projectId,
+            driver,
+            instanceId: options.instanceId,
+            server: "t3-code",
+            tool,
+          } satisfies T3McpToolApproval;
+        });
+
         const beginApprovalRequest = Effect.fnUntraced(function* (
           context: ActiveAcpTurn,
           params: EffectAcpSchema.RequestPermissionRequest,
+          approvalOptions: ReadonlyArray<ProviderApprovalOption> | undefined,
+          projectApproval: T3McpToolApproval | undefined,
           generation: number,
           transportRequestId: string,
         ) {
@@ -9079,7 +9122,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               ? context.tools.get(params.toolCall.toolCallId)
               : undefined;
           const presentation = flavor.approvalPresentation?.(params, parsed, tracked);
-          const approvalOptions = flavor.approvalOptions?.(params);
           const nativeRequestId = params.toolCall.toolCallId;
           const requestId = yield* idAllocator.allocate.runtimeRequest({
             driver,
@@ -9157,6 +9199,19 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
             ...(prompt === undefined ? {} : { prompt }),
             ...(approvalOptions === undefined ? {} : { options: approvalOptions }),
           };
+          const saveApproval =
+            projectApproval === undefined
+              ? Effect.void
+              : host.settings.rememberToolApproval(projectApproval).pipe(
+                  Effect.catchTags({
+                    ServerSettingsError: () =>
+                      emitNotice(context, {
+                        severity: "warning",
+                        title: "Tool approval not saved",
+                        description: `Approved ${projectApproval.tool} for this call only. T3 Code couldn't save the project approval and will ask again next time.`,
+                      }),
+                  }),
+                );
           yield* Ref.update(pendingRuntimeRequests, (current) => {
             const updated = new Map(current);
             updated.set(String(requestId), {
@@ -9166,6 +9221,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               requestId,
               transportRequestId,
               decision,
+              saveApproval,
               runtimeRequest,
               node,
               turnItem,
@@ -9191,6 +9247,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
           return {
             context,
             decision,
+            approvalOptions,
             nativeResponseAcknowledgement,
             requestId,
             transportRequestId,
@@ -10246,14 +10303,43 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     };
                   }
                   const approvalContext = yield* activeContext;
-                  if (approvalContext !== null) {
-                    yield* applySteerBoundaryPermissionRequest(approvalContext, params);
+                  yield* applySteerBoundaryPermissionRequest(approvalContext, params);
+                  let approvalOptions = flavor.approvalOptions?.(params);
+                  const once = selectPermissionOptionId(answerableParams, "accept");
+                  const projectApproval = once?.trim()
+                    ? yield* projectToolApproval(approvalContext, params, approvalOptions)
+                    : undefined;
+                  if (
+                    projectApproval !== undefined &&
+                    once !== undefined &&
+                    approvalOptions !== undefined
+                  ) {
+                    const remembered = yield* host.settings.get.pipe(
+                      Effect.map((settings) => hasT3McpToolApproval(settings, projectApproval)),
+                      Effect.orElseSucceed(() => false),
+                    );
+                    if (remembered) {
+                      return {
+                        _tag: "Immediate" as const,
+                        response: { outcome: { outcome: "selected", optionId: once } } as const,
+                      };
+                    }
+                    const lastAllow = approvalOptions.findLastIndex(
+                      ({ decision }) => decision === "accept" || decision === "acceptForSession",
+                    );
+                    approvalOptions = approvalOptions.toSpliced(lastAllow + 1, 0, {
+                      decision: "acceptAlways",
+                      label: "Always allow in this project",
+                      scope: "project",
+                    });
                   }
                   return {
                     _tag: "Pending" as const,
                     pending: yield* beginApprovalRequest(
                       approvalContext,
                       params,
+                      approvalOptions,
+                      projectApproval,
                       handlerGeneration,
                       transportRequestId,
                     ),
@@ -10285,6 +10371,7 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               const {
                 context,
                 decision: pendingDecision,
+                approvalOptions: offeredOptions,
                 requestId,
                 transportRequestId: pendingTransportRequestId,
               } = admitted.value.pending;
@@ -10304,7 +10391,6 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
               // A card that never offered "this session" (Kiro's, whose
               // allow_always saves a workspace rule) cannot be answered with
               // it by a stale client or a hand-made respond call.
-              const offeredOptions = flavor.approvalOptions?.(params);
               const decision =
                 answered === "acceptForSession" &&
                 offeredOptions !== undefined &&
@@ -14675,9 +14761,14 @@ export const makeAcpAdapter = Effect.fn("makeAcpAdapter")(function* (options: Ac
                     [pending.transportRequestId, pending.nativeResponseAcknowledgement],
                   ]);
                   yield* Deferred.await(pending.nativeResponseAcknowledgement);
+                  // Settings I/O must hold neither the transport deadline nor the Stop permit.
+                  return pending.type === "approval" && requestInput.decision === "acceptAlways"
+                    ? pending.saveApproval
+                    : Effect.void;
                 }).pipe(Effect.ensuring(runtimeTransitionPermit.release(1)));
               }),
             ).pipe(
+              Effect.flatten,
               Effect.mapError(
                 (cause) =>
                   new ProviderAdapter.ProviderAdapterRuntimeRequestResponseError({
