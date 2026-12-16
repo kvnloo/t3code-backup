@@ -2472,6 +2472,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
     openSession: Effect.fn("CodexAdapter.openSession")(
       function* (input) {
         const usageLogin = adapterOptions.usageLogin?.();
+        const isUsageLoginCurrent = () => usageLogin === adapterOptions.usageLogin?.();
         const scope = yield* Scope.Scope;
         const resolvedRuntime =
           adapterOptions.resolveRuntime === undefined
@@ -6019,11 +6020,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             }
             const update = codexRateLimitsToUpdate(payload.rateLimits, previous);
             // A running app-server can still report the previous login's allowance.
-            if (
-              update &&
-              adapterOptions.onUsageLimits &&
-              usageLogin === adapterOptions.usageLogin?.()
-            ) {
+            if (update && adapterOptions.onUsageLimits && isUsageLoginCurrent()) {
               const checkedAt = DateTime.formatIso(yield* DateTime.now);
               yield* adapterOptions.onUsageLimits({ ...update, checkedAt });
             }
@@ -9679,6 +9676,7 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
             return withStartupPhase(session);
           },
           events: Stream.fromEffectRepeat(Queue.take(events)),
+          isUsageLoginCurrent,
           onTurnItemDelivered: (item) => {
             undeliveredResults.delete(item);
           },
