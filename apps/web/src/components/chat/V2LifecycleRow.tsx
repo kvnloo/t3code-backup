@@ -463,7 +463,7 @@ export function SubagentTurnItemLink({
     childThreadId: ThreadId | null | undefined;
     fallbackTitle: string;
     action: ReactNode;
-    onOpen: () => void;
+    onOpen?: () => void;
   };
 }) {
   const gt = useGT();
@@ -495,7 +495,7 @@ function SubagentTimelineLink(props: {
     | {
         readonly prompt: string;
         readonly action: ReactNode;
-        readonly onOpen: () => void;
+        readonly onOpen?: (() => void) | undefined;
       }
     | undefined;
   readonly parentRef: ScopedThreadRef;
@@ -575,6 +575,14 @@ function SubagentTimelineLink(props: {
   if (props.background) {
     const { action, onOpen } = props.background;
     const showDetail = detail && detail !== props.title;
+    const dotClass =
+      action || request
+        ? "bg-info"
+        : failed
+          ? "bg-destructive"
+          : liveStatus === "running"
+            ? "bg-success"
+            : "bg-muted-foreground/50";
     return (
       <Tooltip>
         <TooltipTrigger
@@ -587,7 +595,7 @@ function SubagentTimelineLink(props: {
               {...(open
                 ? trigger(
                     (intent) => {
-                      onOpen();
+                      onOpen?.();
                       open(intent);
                     },
                     { panel },
@@ -596,6 +604,7 @@ function SubagentTimelineLink(props: {
             />
           }
         >
+          <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full", dotClass)} />
           <span className="flex min-w-0 flex-1 items-baseline gap-2">
             <span
               className={cn("truncate text-foreground", showDetail && "sm:max-w-3/5 sm:shrink-0")}
