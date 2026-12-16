@@ -11,7 +11,12 @@ import { t3Platform } from "../../platform/native.ts";
 import { addSharedAttachmentFiles } from "../../state/composerAttachments.ts";
 import { readComposerDraft, waitForComposerDraftsLoaded } from "../../state/composerDrafts.ts";
 import { environmentCatalog } from "../../state/environments.ts";
-import { beginNewChat, newChatDraftAtom } from "../../state/newChat.ts";
+import {
+  beginNewChat,
+  isNewChatSubmitting,
+  newChatDraftAtom,
+  updateNewChat,
+} from "../../state/newChat.ts";
 import { appAtomRegistry } from "../../state/registry.ts";
 import { environmentProjects } from "../../state/threads.ts";
 import { chooseOption, showAlert } from "../../ui/uikit.ts";
@@ -21,6 +26,7 @@ import {
   incomingShareFingerprint,
   mergeSharedText,
   parseIncomingSharePayloads,
+  shouldOpenFreshShareDraft,
   type ParsedIncomingShare,
 } from "./incomingShareModel.ts";
 
@@ -85,7 +91,13 @@ async function presentShare(share: ParsedIncomingShare): Promise<boolean> {
   }
 
   let draft = appAtomRegistry.get(newChatDraftAtom);
-  if (activeRoute.name !== "NewChat" || draft === null) {
+  if (
+    shouldOpenFreshShareDraft({
+      activeRouteName: activeRoute.name,
+      activeDraftThreadId: draft?.threadId ?? null,
+      isSubmitting: draft !== null && isNewChatSubmitting(draft.threadId),
+    })
+  ) {
     beginNewChat();
     draft = appAtomRegistry.get(newChatDraftAtom);
   }
@@ -94,6 +106,7 @@ async function presentShare(share: ParsedIncomingShare): Promise<boolean> {
     openNewChatWithDraft();
     return false;
   }
+  if (draft.environmentId === null) updateNewChat({ environmentId });
 
   openNewChatWithDraft();
   await applyShareToTarget(share, { environmentId, threadId: draft.threadId });

@@ -261,17 +261,19 @@ function NewChatContent(props: { readonly draft: NewChatDraft }) {
       setSubmitting(false);
       return result.failure;
     }
-    if (result.queued || environmentId === null) {
-      navigation.goBack();
-    } else {
-      // The stack holds the replace while the draft's editor keeps the keyboard up.
-      dismissKeyboard();
-      navigation.replace("Thread", {
-        environmentId,
-        threadId: draft.threadId,
-        title: text.split("\n")[0]!.slice(0, 60) || mNow(msg("New thread")),
-        subtitle: isScratchDraft ? mNow(msg("No project")) : (project?.title ?? ""),
-      });
+    if (appAtomRegistry.get(newChatDraftAtom)?.threadId === draft.threadId) {
+      if (result.queued || environmentId === null) {
+        navigation.goBack();
+      } else {
+        // The stack holds the replace while the draft's editor keeps the keyboard up.
+        dismissKeyboard();
+        navigation.replace("Thread", {
+          environmentId,
+          threadId: draft.threadId,
+          title: text.split("\n")[0]!.slice(0, 60) || mNow(msg("New thread")),
+          subtitle: isScratchDraft ? mNow(msg("No project")) : (project?.title ?? ""),
+        });
+      }
     }
     resetNewChat(draft);
     return null;

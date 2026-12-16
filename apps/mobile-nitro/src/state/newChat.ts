@@ -74,6 +74,13 @@ export const newChatDraftAtom = Atom.make<NewChatDraft | null>(null).pipe(
   Atom.withLabel("nitro:new-chat-draft"),
 );
 
+const submittingThreadIds = new Set<ThreadId>();
+
+/** Whether `threadId` is currently handing off to the outbox. */
+export function isNewChatSubmitting(threadId: ThreadId): boolean {
+  return submittingThreadIds.has(threadId);
+}
+
 /** Opens a draft: reuses the last project when `useLastProjectForNewThreads` is enabled. */
 export function beginNewChat(): void {
   const preferences = readPreferences();
@@ -248,32 +255,38 @@ export async function startNewChat(input: {
     },
     mNow,
   );
-  const outcome = await enqueueNewChat({
-    environmentId,
-    threadId: draft.threadId,
-    messageId: MessageId.make(randomUUID()),
-    commandId: CommandId.make(randomUUID()),
-    text: chips.text,
-    ...(records.length > 0 ? { context: { version: 1 as const, records } } : {}),
-    ...(workspaceMode === "worktree" && draft.pullRequestReference
-      ? { pullRequestReference: draft.pullRequestReference }
-      : {}),
-    attachments: input.attachments,
-    title,
-    modelSelection,
-    runtimeMode,
-    interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
-    projectId: project.id,
-    projectTitle: project.title,
-    projectCwd: project.workspaceRoot,
-    workspaceMode,
-    branch,
-    startFromOrigin,
-    ...(workspaceMode === "worktree" && draft.repositories !== null
-      ? { repositories: draft.repositories }
-      : {}),
-    createdAt: new Date().toISOString(),
-  });
+  submittingThreadIds.add(draft.threadId);
+  let outcome: Awaited<ReturnType<typeof enqueueNewChat>>;
+  try {
+    outcome = await enqueueNewChat({
+      environmentId,
+      threadId: draft.threadId,
+      messageId: MessageId.make(randomUUID()),
+      commandId: CommandId.make(randomUUID()),
+      text: chips.text,
+      ...(records.length > 0 ? { context: { version: 1 as const, records } } : {}),
+      ...(workspaceMode === "worktree" && draft.pullRequestReference
+        ? { pullRequestReference: draft.pullRequestReference }
+        : {}),
+      attachments: input.attachments,
+      title,
+      modelSelection,
+      runtimeMode,
+      interactionMode: DEFAULT_PROVIDER_INTERACTION_MODE,
+      projectId: project.id,
+      projectTitle: project.title,
+      projectCwd: project.workspaceRoot,
+      workspaceMode,
+      branch,
+      startFromOrigin,
+      ...(workspaceMode === "worktree" && draft.repositories !== null
+        ? { repositories: draft.repositories }
+        : {}),
+      createdAt: new Date().toISOString(),
+    });
+  } finally {
+    submittingThreadIds.delete(draft.threadId);
+  }
   if (outcome === null) {
     chips.restore();
     return { failure: mNow(msg("The task could not be saved to the outbox.")) };

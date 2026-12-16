@@ -9,7 +9,8 @@ const { enqueueNewChat } = vi.hoisted(() => ({
   })),
 }));
 
-vi.mock("../platform/native.ts", () => ({ randomUUID: () => "thread" }));
+let nextId = 0;
+vi.mock("../platform/native.ts", () => ({ randomUUID: () => `thread-${++nextId}` }));
 vi.mock("../features/modelPicker/modelOptions.ts", () => ({}));
 vi.mock("../features/notifications/pushRegistration.ts", () => ({
   armLiveActivityForLocalWork: () => {},
@@ -31,8 +32,11 @@ vi.mock("./threads.ts", () => ({
 }));
 
 import {
+  beginNewChat,
   beginNewChatFromPullRequest,
+  isNewChatSubmitting,
   newChatDraftAtom,
+  resetNewChat,
   startNewChat,
   updateNewChat,
 } from "./newChat.ts";
@@ -42,6 +46,7 @@ import { addPullRequestContext } from "./reviewComments.ts";
 const pullRequestReference = "https://github.com/acme/repo/pull/123";
 
 beforeEach(() => {
+  nextId = 0;
   enqueueNewChat.mockClear();
   beginNewChatFromPullRequest({
     environmentId: EnvironmentId.make("env"),
@@ -106,4 +111,52 @@ it("keeps the pull request chip for retry when the outbox could not be read", as
   expect((await send()).failure).toEqual(expect.any(String));
   expect((await send()).failure).toBeNull();
   expect(enqueueNewChat.mock.calls[1]?.[0].context?.records).toEqual([chip]);
+});
+
+it("marks a draft as submitting while enqueueNewChat is pending and preserves a concurrent draft", async () => {
+  const sending = appAtomRegistry.get(newChatDraftAtom)!;
+  let releaseEnqueue!: (outcome: { readonly queued: boolean }) => void;
+  enqueueNewChat.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        releaseEnqueue = resolve;
+      }),
+  );
+
+  const pending = startNewChat({
+    draft: sending,
+    text: "hello",
+    attachments: [],
+    currentBranch: "main",
+    isGitRepo: true,
+    tracksGitRepositories: false,
+  });
+  expect(isNewChatSubmitting(sending.threadId)).toBe(true);
+
+  // Simulates an incoming share opening a fresh draft while the send is in flight.
+  beginNewChat();
+  const concurrent = appAtomRegistry.get(newChatDraftAtom)!;
+  expect(concurrent.threadId).not.toBe(sending.threadId);
+  expect(isNewChatSubmitting(concurrent.threadId)).toBe(false);
+
+  releaseEnqueue({ queued: true });
+  expect(await pending).toEqual({ failure: null, queued: true });
+  expect(isNewChatSubmitting(sending.threadId)).toBe(false);
+
+  resetNewChat(sending);
+  expect(appAtomRegistry.get(newChatDraftAtom)?.threadId).toBe(concurrent.threadId);
+
+  // Also clears submitting state if enqueueNewChat rejects.
+  enqueueNewChat.mockRejectedValueOnce(new Error("disk full"));
+  await expect(
+    startNewChat({
+      draft: { ...concurrent, environmentId: sending.environmentId, projectId: sending.projectId },
+      text: "hello",
+      attachments: [],
+      currentBranch: "main",
+      isGitRepo: true,
+      tracksGitRepositories: false,
+    }),
+  ).rejects.toThrow("disk full");
+  expect(isNewChatSubmitting(concurrent.threadId)).toBe(false);
 });
