@@ -2,7 +2,7 @@ import type { ProjectIconColor } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { Atom } from "effect/reactivity";
-import { useRef, useSyncExternalStore } from "react";
+import { lazy, Suspense, useRef, useSyncExternalStore } from "react";
 import { Platform, View } from "react-native";
 import Svg, { Rect, Text } from "react-native-svg";
 import { useResolveClassNames } from "uniwind";
@@ -24,15 +24,10 @@ let pendingTiles: ReadonlyArray<PendingTile> = [];
 const listeners = new Set<() => void>();
 
 export function projectGlyphKey(glyph: ProjectIconGlyph): string {
-  return JSON.stringify(
-    glyph.kind === "emoji" ? ["emoji", glyph.emoji] : ["monogram", glyph.text, glyph.color],
-  );
+  return JSON.stringify(glyph);
 }
 
-function decodeGlyphKey(key: string): ProjectIconGlyph {
-  const [kind, text, color] = JSON.parse(key) as [string, string, ProjectIconColor];
-  return kind === "emoji" ? { kind: "emoji", emoji: text } : { kind: "monogram", text, color };
-}
+const LucideProjectIcon = lazy(() => import("../components/LucideProjectIcon"));
 
 function rasterize(key: string): Promise<string> {
   const existing = tiles.get(key);
@@ -43,7 +38,7 @@ function rasterize(key: string): Promise<string> {
     resolve = done;
     reject = fail;
   });
-  const tile = { key, glyph: decodeGlyphKey(key), promise, resolve, reject };
+  const tile = { key, glyph: JSON.parse(key) as ProjectIconGlyph, promise, resolve, reject };
   tiles.set(key, tile);
   pendingTiles = [...pendingTiles, tile];
   queueMicrotask(notify);
@@ -89,7 +84,11 @@ export const projectGlyphImageAtom = Atom.family((key: string) =>
 
 export function ProjectChipIconRasterizer() {
   const pending = useSyncExternalStore(subscribe, () => pendingTiles);
-  return pending.map((tile) => <GlyphCapture key={tile.key} tile={tile} />);
+  return pending.map((tile) => (
+    <Suspense key={tile.key} fallback={null}>
+      <GlyphCapture tile={tile} />
+    </Suspense>
+  ));
 }
 
 function captureTile(svg: Svg, tile: PendingTile) {
@@ -125,6 +124,12 @@ function GlyphCapture(props: { readonly tile: PendingTile }) {
           >
             {props.tile.glyph.emoji}
           </Text>
+        ) : props.tile.glyph.kind === "lucide" ? (
+          <LucideProjectIcon
+            icon={props.tile.glyph}
+            size={TILE_SIZE}
+            fallback={<MonogramTile text={props.tile.glyph.text} color={props.tile.glyph.color} />}
+          />
         ) : (
           <MonogramTile text={props.tile.glyph.text} color={props.tile.glyph.color} />
         )}

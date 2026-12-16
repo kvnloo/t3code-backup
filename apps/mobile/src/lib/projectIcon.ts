@@ -4,6 +4,7 @@ import { isProjectFaviconFallbackUrl } from "@t3tools/shared/projectFavicon";
 import { projectMonogram } from "@t3tools/shared/projectMonogram";
 
 export type ProjectIconGlyph =
+  | (Extract<ProjectIconOverride, { kind: "lucide" }> & { readonly text: string })
   | { readonly kind: "emoji"; readonly emoji: string }
   | { readonly kind: "monogram"; readonly text: string; readonly color: ProjectIconColor };
 
@@ -41,7 +42,7 @@ export function resolveProjectIconGlyph(
     case "monogram":
       return { kind: "monogram", text: projectIcon.text, color: projectIcon.color };
     case "lucide":
-      return { kind: "monogram", text: projectMonogram(projectTitle), color: projectIcon.color };
+      return { ...projectIcon, text: projectMonogram(projectTitle) };
     case undefined:
       return null;
   }
