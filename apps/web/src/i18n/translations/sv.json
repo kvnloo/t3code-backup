@@ -23738,4 +23738,8 @@
   ],
   "945d51eefb352167": "En gäst har skickat ett meddelande till tråden. Läs det innan du snoozar tråden.",
   "1e7db752035af50b": "Tråden håller fortfarande på att starta en omgång. Försök igen när den körs."
+,
+  "3a8b8dd72caa4be6": "När skrivbordet stödjer det döljs T3 Code i systemfältet när fönstret stängs och agenterna fortsätter köra. Utan ett fält avslutar stängning fortfarande appen. Avsluta appen från fältmenyn.",
+  "bdec1421e8e57926": "Stäng till fältet",
+  "bb997e2df7d25714": "minimera dölj systemfält aviseringsområde bakgrund stäng avsluta windows linux"
 }
