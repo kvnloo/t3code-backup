@@ -3,9 +3,11 @@ import { msg } from "gt-i18n";
 import { translatableDetail } from "../errors/translatable.ts";
 import { EnvironmentId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Equal from "effect/Equal";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
@@ -63,6 +65,7 @@ import {
 } from "./routes.ts";
 
 const isSshConnectionProfile = Schema.is(SshConnectionProfile);
+const isEnvironmentId = Schema.is(EnvironmentId);
 
 function unsupportedState(
   entry: ConnectionCatalogEntry,
@@ -103,6 +106,18 @@ interface RegistrationOptions {
   readonly adopt?: number;
   readonly directPairing?: { readonly generation: number; readonly routeId: string };
 }
+
+/**
+ * Head start for the viewed environment on startup (covers open at 300 ms RTT while capping silent
+ * drops; at 400 ms RTT the timer releases others mid-open: viewed 7,431 -> 5,134 ms, all 20 8,197 -> 11,250 ms).
+ */
+export const PRIORITY_HEAD_START_MS = 2_500;
+
+export const InitialPriorityEnvironment = Context.Reference<
+  Effect.Effect<string | null | undefined>
+>("@t3tools/client-runtime/connection/registry/InitialPriorityEnvironment", {
+  defaultValue: () => Effect.succeed(null),
+});
 
 export class EnvironmentRegistry extends Context.Service<
   EnvironmentRegistry,
@@ -262,6 +277,7 @@ export const make = Effect.gen(function* () {
   const disabledEnvironmentIds = new Set(yield* storage.listDisabled);
   const initialPinnedEnvironmentIds = new Set(yield* storage.listPinned);
   const initialLastConnectedRoutes = yield* storage.listLastConnectedRoutes;
+  const initialPriority = yield* yield* InitialPriorityEnvironment;
   const loadRoute = Effect.fn("EnvironmentRegistry.loadRoute")(function* (
     target: ConnectionTarget,
   ) {
@@ -331,6 +347,19 @@ export const make = Effect.gen(function* () {
   const leaseLocks = yield* Ref.make<ReadonlyMap<EnvironmentId, LeaseLock>>(new Map());
   const leaseLocksGuard = yield* Semaphore.make(1);
   const started = yield* Ref.make(false);
+  let startupGate: {
+    readonly priorityId: EnvironmentId;
+    readonly opened: Deferred.Deferred<void>;
+    readonly timer: Fiber.Fiber<boolean>;
+  } | null = null;
+  const openStartupGate = Effect.suspend(() => {
+    const gate = startupGate;
+    if (gate === null) return Effect.void;
+    startupGate = null;
+    return Deferred.succeed(gate.opened, undefined).pipe(
+      Effect.andThen(Fiber.interrupt(gate.timer)),
+    );
+  });
 
   const withLeaseLock = <A, E, R>(
     environmentId: EnvironmentId,
@@ -402,6 +431,7 @@ export const make = Effect.gen(function* () {
     next.delete(environmentId);
     yield* SubscriptionRef.set(serviceScopes, next);
     yield* Scope.close(lease.scope, Exit.void);
+    if (startupGate?.priorityId === environmentId) yield* openStartupGate;
   });
 
   const rememberConnectedRoute = Effect.fn("EnvironmentRegistry.rememberConnectedRoute")(function* (
@@ -449,6 +479,14 @@ export const make = Effect.gen(function* () {
             learnRoutes: (input) => learnRoutes({ environmentId, ...input }),
             followLabel: (label) => followServerLabel(environmentId, label),
             rememberConnectedRoute: (routeId) => rememberConnectedRoute(environmentId, routeId),
+            ...(startupGate === null
+              ? {}
+              : startupGate.priorityId === environmentId
+                ? { onStartupAttemptSettled: openStartupGate }
+                : entry.target._tag !== "PrimaryConnectionTarget" &&
+                    persistedRoutesByEnvironment.has(environmentId)
+                  ? { waitForStartupGate: Deferred.await(startupGate.opened) }
+                  : {}),
           }).pipe(
             Effect.provideService(Connectivity.Connectivity, connectivity),
             Effect.provideService(ConnectionDriver.ConnectionDriver, driver),
@@ -584,6 +622,26 @@ export const make = Effect.gen(function* () {
   const start = Effect.gen(function* () {
     if (yield* Ref.getAndSet(started, true)) {
       return;
+    }
+    const currentEntries = yield* SubscriptionRef.get(entries);
+    if (
+      isEnvironmentId(initialPriority) &&
+      currentEntries.size > 1 &&
+      currentEntries.get(initialPriority)?.enabled &&
+      currentEntries.get(initialPriority)?.unsupportedReason === undefined &&
+      currentEntries.get(initialPriority)?.target._tag !== "PrimaryConnectionTarget"
+    ) {
+      const opened = yield* Deferred.make<void>();
+      yield* Effect.uninterruptible(
+        Effect.sleep(PRIORITY_HEAD_START_MS).pipe(
+          Effect.andThen(Deferred.succeed(opened, undefined)),
+          Effect.interruptible,
+          Effect.forkIn(registryScope),
+          Effect.map((timer) => {
+            startupGate = { priorityId: initialPriority, opened, timer };
+          }),
+        ),
+      );
     }
     yield* Effect.forEach(
       persistedRoutesByEnvironment.keys(),
@@ -1327,6 +1385,7 @@ export const make = Effect.gen(function* () {
         // The supervisor only owns the RPC session. A managed SSH backend and
         // its tunnel outlive it, so switching off tears those down as well.
         if (!enabled) {
+          if (startupGate?.priorityId === environmentId) yield* openStartupGate;
           for (const route of connectionRoutes(entry)) {
             const profile = Option.getOrNull(route.profile);
             if (profile !== null && isSshConnectionProfile(profile)) {
@@ -1399,6 +1458,7 @@ export const make = Effect.gen(function* () {
       ),
     ),
   );
+  yield* Effect.addFinalizer(() => openStartupGate);
   // Mobile reports the status again on every foreground, mostly unchanged.
   yield* connectivity.changes.pipe(
     Stream.runForEach((status) =>

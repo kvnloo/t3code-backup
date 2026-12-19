@@ -1,5 +1,5 @@
 import * as ClientState from "@t3tools/client-runtime/state/client-state";
-import { Connection } from "@t3tools/client-runtime/connection";
+import { Connection, EnvironmentRegistry } from "@t3tools/client-runtime/connection";
 import { ClientCapabilities } from "@t3tools/client-runtime/platform";
 import { ShellSnapshotLoader } from "@t3tools/client-runtime/state/shell";
 import { PullRequestDiffLoader } from "@t3tools/client-runtime/state/pull-requests";
@@ -8,12 +8,14 @@ import {
   ThreadHistoryController,
 } from "@t3tools/client-runtime/state/threads";
 import { Platform } from "react-native";
+import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import { Atom } from "effect/reactivity";
 
 import type { FoundationHotModule } from "../lib/foundation-fast-refresh";
 import { hotSwappableAtomRuntime } from "../lib/hot-swappable-atom-runtime";
 import * as Runtime from "../lib/runtime";
+import * as MobilePreferences from "../persistence/mobile-preferences";
 import { appAtomRegistry } from "../state/atom-registry";
 import * as BackgroundActivity from "./background-activity";
 import * as ConnectionPlatform from "./platform";
@@ -64,7 +66,26 @@ const layerProvidedClientConnection = layerClientState.pipe(
       // and 15 s with no frame: within 25 s of the last frame (20 s at the 5 s default),
       // and a host stalled for 10 s can lose the socket (15 s at the default).
       pingInterval: "10 seconds",
-    }),
+    }).pipe(
+      Layer.provide(
+        Layer.effect(
+          EnvironmentRegistry.InitialPriorityEnvironment,
+          MobilePreferences.MobilePreferencesStore.pipe(
+            Effect.map((store) =>
+              store.load.pipe(
+                Effect.map(
+                  (p) =>
+                    p.threadListFilters?.environmentId ??
+                    p.workspaceSelections?.threads?.environmentId ??
+                    p.lastThreadProject?.environmentId,
+                ),
+                Effect.orElseSucceed(() => null),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
   ),
   Layer.provideMerge(
     Layer.mergeAll(
