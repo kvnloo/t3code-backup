@@ -20,9 +20,8 @@ const runNpm = (args, options) => {
   const directories = [path.dirname(process.execPath), ...inheritedPath.split(path.delimiter)];
   const failures = [];
   let npmLaunchFailed = false;
-  for (const directory of [
-    ...new Set(directories.filter(Boolean).map((dir) => dir.replace(/^"|"$/g, ""))),
-  ]) {
+  const searchPaths = new Set(directories.filter(Boolean).map((dir) => dir.replace(/^"|"$/g, "")));
+  for (const directory of searchPaths) {
     const npmRoot = path.join(directory, "node_modules", "npm");
     const entry = path.join(npmRoot, "bin", "npm-cli.js");
     if (!fs.existsSync(entry)) continue;
@@ -226,7 +225,8 @@ async function acquireLock(lock, complete = () => false) {
         if (owner() === token) fs.unlinkSync(lock);
       };
     } catch (error) {
-      if (process.platform === "win32" && error.code === "EPERM") throw Error(symlinkHint);
+      if (process.platform === "win32" && error.code === "EPERM")
+        throw Error(symlinkHint, { cause: error });
       if (error.code !== "EEXIST") throw error;
       if (complete()) return null;
       const previous = owner();
