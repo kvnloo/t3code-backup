@@ -55,18 +55,21 @@ export function pullRequestMediaUri(
   };
 }
 
-export function resolvePullRequestMediaUrl(href: string, changeRequestUrl: string | null) {
+export function resolvePullRequestMediaUrl(
+  href: string,
+  changeRequest: { readonly provider: string; readonly url: string } | null,
+) {
   const url = withHttpsScheme(href);
-  return changeRequestUrl ? resolveChangeRequestMediaUrl(url, changeRequestUrl) : url;
+  return changeRequest ? resolveChangeRequestMediaUrl(url, changeRequest) : url;
 }
 
 export function pullRequestImageGallery(
   markdown: string,
   location: PullRequestMediaLocation | null,
-  changeRequestUrl: string | null,
+  changeRequest: { readonly provider: string; readonly url: string } | null,
 ): FilePreviewItem[] {
   return markdownImageSources(markdown)
-    .map((href) => resolvePullRequestMediaUrl(href, changeRequestUrl))
+    .map((href) => resolvePullRequestMediaUrl(href, changeRequest))
     .filter(
       (uri) =>
         /^https?:\/\//i.test(uri) &&
