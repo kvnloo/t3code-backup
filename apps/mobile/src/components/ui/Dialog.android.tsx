@@ -100,6 +100,19 @@ export function choose(title: string, choices: readonly AlertButton[]): void {
 }
 
 export function confirm(request: ConfirmDialogRequest): void {
+  if (request.signal?.aborted) return;
+  request.signal?.addEventListener(
+    "abort",
+    () => {
+      if (presented?.kind === "confirm" && presented.request === request) {
+        dismiss(presented.id);
+      } else {
+        const index = waiting.indexOf(request);
+        if (index >= 0) waiting.splice(index, 1);
+      }
+    },
+    { once: true },
+  );
   if (presented && request.queue) waiting.push(request);
   else submitRequest({ kind: "confirm", request });
 }

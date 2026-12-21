@@ -8,6 +8,7 @@ import {
   EMPTY_ENVIRONMENT_THREAD_STATE,
   type EnvironmentThreadState,
   createOlderSettledThreadAtoms,
+  createCascadeDialogs,
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
 } from "@t3tools/client-runtime/state/threads";
@@ -40,25 +41,31 @@ export const olderSettledThreads = createOlderSettledThreadAtoms(
   connectionAtomRuntime,
   environmentShell.stateAtom,
 );
+export const cascadeDialogs = createCascadeDialogs(
+  async ({ message, signal, retry, cancel }) => {
+    const m = await getMessages();
+    Dialog.confirm({
+      queue: true,
+      signal,
+      title: m(msg("Threads")),
+      message,
+      confirmText: m(msg("Retry")),
+      onConfirm: retry,
+      onCancel: cancel,
+    });
+  },
+  (environmentId) =>
+    appAtomRegistry.refresh(
+      orchestrationEnvironment.archivedShellSnapshot({ environmentId, input: {} }),
+    ),
+);
+
 export const threadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
   environmentShell.commandHistoryAtom,
-  async ({ environmentId, message, retry }) => {
-    const m = await getMessages();
-    Dialog.confirm({
-      queue: true,
-      title: m(msg("Threads")),
-      message,
-      confirmText: m(msg("Retry")),
-      onConfirm: async () => {
-        await retry();
-        appAtomRegistry.refresh(
-          orchestrationEnvironment.archivedShellSnapshot({ environmentId, input: {} }),
-        );
-      },
-    });
-  },
+  cascadeDialogs.onPendingCascade,
+  cascadeDialogs.onLifecycleCommitted,
 );
 export const environmentThreads = createEnvironmentThreadStateAtoms(connectionAtomRuntime);
 export const environmentThreadDetails = createEnvironmentThreadDetailAtoms(

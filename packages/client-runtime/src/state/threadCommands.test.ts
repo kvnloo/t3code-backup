@@ -46,7 +46,7 @@ import {
   getShellArrayReplacementIndex,
   type ShellStreamEvent,
 } from "./shellReducer.ts";
-import { createArchiveBatch, createThreadEnvironmentAtoms } from "./threadCommands.ts";
+import { createCascadeDialogs, createThreadEnvironmentAtoms } from "./threadCommands.ts";
 import * as ThreadCommandQueue from "./threadCommandQueue.ts";
 import * as EnvironmentShells from "./environmentShells.ts";
 import * as EnvironmentThreads from "./environmentThreads.ts";
@@ -104,6 +104,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
   readonly reconcilePendingWork?: (threadId: ThreadId) => Effect.Effect<void>;
   readonly connected?: boolean;
   readonly onPendingCascade?: Parameters<typeof createThreadEnvironmentAtoms>[3];
+  readonly onLifecycleCommitted?: Parameters<typeof createThreadEnvironmentAtoms>[4];
   /** Shared between harnesses to stand in for a restart. */
   readonly storage?: { value: string | null };
   /** Another tab's writes to `storage`. */
@@ -227,6 +228,7 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
     snapshotAtom,
     history,
     options?.onPendingCascade,
+    options?.onLifecycleCommitted,
   );
   const visibleAtom = commands.snapshotAtom(ENVIRONMENT_ID);
   registry.mount(visibleAtom);
@@ -255,13 +257,14 @@ const makeHarness = Effect.fn("TestThreadCommands.makeHarness")(function* (optio
 
 it.effect("retries the committed archive after the parent leaves the list", () =>
   Effect.gen(function* () {
-    const notices: Array<() => Promise<void>> = [];
-    const h = yield* makeHarness({
-      onPendingCascade: ({ environmentId, retry }) => {
-        expect(environmentId).toBe(ENVIRONMENT_ID);
-        notices.push(retry);
+    const notices: Array<{ retry: () => Promise<void>; signal: AbortSignal }> = [];
+    const dialogs = createCascadeDialogs(
+      (notice) => notices.push(notice),
+      (id) => {
+        expect(id).toBe(ENVIRONMENT_ID);
       },
-    });
+    );
+    const h = yield* makeHarness(dialogs);
     const target = { environmentId: ENVIRONMENT_ID, input: { threadId: THREAD_ID } };
     const archive = yield* Effect.forkChild(h.commands.archive.run(h.registry, target));
     const { command, reply } = yield* Queue.take(h.requests);
@@ -277,16 +280,12 @@ it.effect("retries the committed archive after the parent leaves the list", () =
     yield* Deferred.fail(reply, pending);
     expect(yield* Fiber.join(archive)).toEqual({ sequence: 42 });
     h.registry.set(h.snapshotAtom(ENVIRONMENT_ID), { ...SNAPSHOT, threads: [] });
-    const retry = notices.shift()!();
+    const retry = notices.shift()!.retry();
     const next = yield* Queue.take(h.requests);
     expect(next.command).toEqual(command);
     yield* Deferred.fail(next.reply, pending);
     yield* Effect.promise(() => retry);
-    const again = notices.shift()!();
-    const final = yield* Queue.take(h.requests);
-    expect(final.command).toEqual(command);
-    yield* Deferred.succeed(final.reply, { sequence: 42 });
-    yield* Effect.promise(() => again);
+    const warning = notices.shift()!;
     const rejected = yield* Effect.forkChild(
       Effect.exit(h.commands.unarchive.run(h.registry, target)),
     );
@@ -301,23 +300,38 @@ it.effect("retries the committed archive after the parent leaves the list", () =
       }),
     );
     expect(Exit.isFailure(yield* Fiber.join(rejected))).toBe(true);
+    expect(warning.signal.aborted).toBe(false);
+    const again = warning.retry();
+    const final = yield* Queue.take(h.requests);
+    expect(final.command).toEqual(command);
+    const restoring = yield* Effect.forkChild(h.commands.unarchive.run(h.registry, target));
+    yield* Deferred.fail(final.reply, pending);
+    yield* Effect.promise(() => again);
+    const stale = notices.shift()!;
+    expect(stale.signal.aborted).toBe(false);
+    yield* Deferred.succeed((yield* Queue.take(h.requests)).reply, { sequence: 43 });
+    yield* Fiber.join(restoring);
+    expect(stale.signal.aborted).toBe(true);
+    yield* Effect.promise(stale.retry);
+    expect(yield* Queue.size(h.requests)).toBe(0);
     expect(notices).toHaveLength(0);
   }),
 );
 
 it.effect("offers one bulk retry for pending archives, leaving refused commands alone", () =>
   Effect.gen(function* () {
-    const h = yield* makeHarness();
     const refreshed: EnvironmentId[] = [];
     let retry: () => Promise<void>;
     let message = "";
-    const batch = createArchiveBatch(
-      (detail, action) => {
+    const dialogs = createCascadeDialogs(
+      ({ message: detail, retry: action }) => {
         message = detail;
         retry = action;
       },
       (id) => refreshed.push(id),
     );
+    const h = yield* makeHarness(dialogs);
+    const batch = dialogs.createBatch();
     const other = EnvironmentId.make("other");
     const archive = Effect.fn("test.archive")(function* (
       environmentId: EnvironmentId,
@@ -345,26 +359,36 @@ it.effect("offers one bulk retry for pending archives, leaving refused commands 
     });
     const first = yield* archive(ENVIRONMENT_ID, true);
     const second = yield* archive(other, true);
+    const completed = EnvironmentId.make("completed");
+    const third = yield* archive(completed, true);
     const refused = yield* archive(ENVIRONMENT_ID, false);
     expect(message).toBe("");
     expect(batch.present(refused.error.message)).toBe(true);
-    expect(message).toBe("2× Pending\n\nRefused");
+    expect(message).toBe("3× Pending\n\nRefused");
     const attempt = retry!();
-    for (const original of [first, second]) {
+    for (const original of [first, second, third]) {
       const request = yield* Queue.take(h.requests);
       expect(request.command).toEqual(original.command);
-      if (original === first) yield* Deferred.succeed(request.reply, { sequence: 42 });
-      else yield* Deferred.fail(request.reply, second.error);
+      if (original === third) yield* Deferred.succeed(request.reply, { sequence: 42 });
+      else yield* Deferred.fail(request.reply, original.error);
     }
     yield* Effect.promise(() => attempt);
-    expect(refreshed).toEqual([ENVIRONMENT_ID, other]);
-    expect(message).toBe("Pending");
+    expect(refreshed).toEqual([ENVIRONMENT_ID, other, completed]);
+    expect(message).toBe("2× Pending");
+    const restoring = yield* Effect.forkChild(
+      h.commands.unarchive.run(h.registry, {
+        environmentId: ENVIRONMENT_ID,
+        input: { threadId: THREAD_ID },
+      }),
+    );
+    yield* Deferred.succeed((yield* Queue.take(h.requests)).reply, { sequence: 43 });
+    yield* Fiber.join(restoring);
     const again = retry!();
     const last = yield* Queue.take(h.requests);
     expect(last.command).toEqual(second.command);
     yield* Deferred.succeed(last.reply, { sequence: 42 });
     yield* Effect.promise(() => again);
-    expect(refreshed).toEqual([ENVIRONMENT_ID, other, other]);
+    expect(refreshed).toEqual([ENVIRONMENT_ID, other, completed, other]);
   }),
 );
 

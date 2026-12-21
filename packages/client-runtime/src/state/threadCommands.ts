@@ -10,6 +10,7 @@ import {
   type OrchestrationV2ShellSnapshot,
 } from "@t3tools/contracts";
 
+import { threadKey } from "./entities.ts";
 import { createOptimisticThreadLifecycle } from "./threadLifecycle.ts";
 import { type EnvironmentShellState, shellCommandHistoryInvalidated } from "./environmentShells.ts";
 
@@ -102,30 +103,88 @@ type PendingCascade = {
   retry: () => Promise<void>;
 };
 
-// Native dialogs replace one another. Keep concurrent results together, including
-// the ones still pending after the user retries the batch.
-export function createArchiveBatch(
-  show: (message: string, retry: () => Promise<void>) => void,
+// Native dialogs replace one another. Keep a selection together, even when only
+// part of it still needs Retry after a later Restore or Delete.
+export function createCascadeDialogs(
+  show: (dialog: {
+    message: string;
+    signal: AbortSignal;
+    retry: () => Promise<void>;
+    cancel: () => void;
+  }) => void,
   refresh: (environmentId: EnvironmentId) => void,
 ) {
-  const pending: PendingCascade[] = [];
-  function present(failure?: string) {
-    if (pending.length === 0) return false;
-    const batch = pending.splice(0);
-    const counts = new Map<string, number>();
-    for (const { message } of batch) counts.set(message, (counts.get(message) ?? 0) + 1);
-    const messages = Array.from(counts, ([message, count]) =>
-      count === 1 ? message : `${count}× ${message}`,
-    );
-    if (failure) messages.push(failure);
-    show(messages.join("\n\n"), async () => {
-      await Promise.all(batch.map((notice) => notice.retry()));
-      for (const id of new Set(batch.map((notice) => notice.environmentId))) refresh(id);
-      present();
-    });
-    return true;
+  const current = new Map<string, { notice: PendingCascade; remove: () => void }>();
+
+  function createBatch() {
+    const pending = new Set<PendingCascade>();
+    let dialog: AbortController | undefined;
+
+    function collect(notice: PendingCascade) {
+      const key = threadKey(notice);
+      const previous = current.get(key);
+      if (notice.isRetry && previous?.notice.retry !== notice.retry) return;
+      previous?.remove();
+      pending.add(notice);
+      current.set(key, {
+        notice,
+        remove() {
+          current.delete(key);
+          pending.delete(notice);
+          if (!pending.size) dialog?.abort();
+        },
+      });
+    }
+
+    function present(failure?: string) {
+      if (!pending.size) return false;
+      const counts = new Map<string, number>();
+      for (const { message } of pending) counts.set(message, (counts.get(message) ?? 0) + 1);
+      const messages = Array.from(counts, ([message, count]) =>
+        count === 1 ? message : `${count}× ${message}`,
+      );
+      if (failure) messages.push(failure);
+      const controller = new AbortController();
+      dialog = controller;
+      show({
+        message: messages.join("\n\n"),
+        signal: controller.signal,
+        cancel() {
+          if (dialog !== controller) return;
+          for (const notice of pending) current.get(threadKey(notice))?.remove();
+        },
+        async retry() {
+          if (dialog !== controller || controller.signal.aborted) return;
+          dialog = undefined;
+          const batch = [...pending];
+          await Promise.all(
+            batch.map(async (notice) => {
+              await notice.retry();
+              // A failed retry collects a new notice before it returns.
+              const entry = current.get(threadKey(notice));
+              if (entry?.notice === notice) entry.remove();
+            }),
+          );
+          for (const id of new Set(batch.map((notice) => notice.environmentId))) refresh(id);
+          present();
+        },
+      });
+      return true;
+    }
+    return { collect, present };
   }
-  return { collect: (notice: PendingCascade) => pending.push(notice), present };
+
+  return {
+    createBatch,
+    onPendingCascade(notice: PendingCascade) {
+      const batch = createBatch();
+      batch.collect(notice);
+      batch.present();
+    },
+    onLifecycleCommitted(environmentId: EnvironmentId, threadId: ThreadId) {
+      current.get(threadKey({ environmentId, threadId }))?.remove();
+    },
+  };
 }
 
 export function createThreadEnvironmentAtoms<R, E>(

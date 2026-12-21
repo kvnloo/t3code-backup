@@ -11,7 +11,6 @@ import {
 } from "@t3tools/client-runtime/state/thread-order";
 import { canSnooze, resolveCustomSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { pinOrderKeyBetween } from "@t3tools/client-runtime/state/thread-sort";
-import { createArchiveBatch } from "@t3tools/client-runtime/state/threads";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -33,12 +32,12 @@ import {
   threadDropBusyAtom,
 } from "../../state/threadOrder.ts";
 import {
-  archivedSnapshotAtom,
   environmentThreadShells,
   showLatestThreadRows,
   steadyNavigationThreadShellsAtom,
   steadyShellsHoldingAtom,
   steadyShellsHoldingEnvironmentIdsAtom,
+  cascadeDialogs,
   threadEnvironment,
 } from "../../state/threads.ts";
 import { alert, chooseOption, confirm, impactHaptic, pickDate, prompt } from "../../ui/uikit.ts";
@@ -1500,14 +1499,7 @@ export async function archiveThreads(inputThreads: ReadonlyArray<Thread>): Promi
     eligible.push(thread);
   }
   if (eligible.length > 0) impactHaptic();
-  const batch = createArchiveBatch(
-    async (message, retry) => {
-      if (await confirm({ title: m(msg("Threads")), message, confirmText: m(msg("Retry")) })) {
-        await retry();
-      }
-    },
-    (id) => appAtomRegistry.refresh(archivedSnapshotAtom(id)),
-  );
+  const batch = cascadeDialogs.createBatch();
   let succeededCount = 0;
   await Promise.all(
     eligible.map(async (thread) => {

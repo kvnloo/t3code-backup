@@ -1,14 +1,13 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import type { ThreadMoveDestination } from "../threads/threadOrder";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
-import { createArchiveBatch } from "@t3tools/client-runtime/state/threads";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./thread-undo-notice";
 import { canSnooze } from "@t3tools/client-runtime/state/thread-settled";
 import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Haptics from "expo-haptics";
-import { getMessages, type M, useMessages, msg, part, plural } from "gt-react-native";
+import { type M, useMessages, msg, part, plural } from "gt-react-native";
 import { useRef } from "react";
 
 import { withThreadDismissal } from "./thread-dismissal";
@@ -26,6 +25,7 @@ import {
   showLatestThreadRows,
   steadyNavigationThreadShellsAtom,
   steadyShellsHoldingAtom,
+  cascadeDialogs,
   threadEnvironment,
 } from "../../state/threads";
 import { queuedThreadKeysAtom } from "../../state/use-thread-outbox";
@@ -1576,16 +1576,7 @@ export function useThreadListActions(): {
       eligible.push(thread);
     }
     if (eligible.length > 0) selectionHaptic();
-    const batch = createArchiveBatch(async (message, retry) => {
-      const resolve = await getMessages();
-      Dialog.confirm({
-        queue: true,
-        title: resolve(msg("Threads")),
-        message,
-        confirmText: resolve(msg("Retry")),
-        onConfirm: retry,
-      });
-    }, refreshArchivedThreadsForEnvironment);
+    const batch = cascadeDialogs.createBatch();
     let succeededCount = 0;
     const refreshedEnvironments = new Set<EnvironmentThreadShell["environmentId"]>();
     await Promise.all(

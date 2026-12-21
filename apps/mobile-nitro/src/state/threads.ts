@@ -16,6 +16,7 @@ import {
   createEnvironmentThreadStateAtoms,
   startIdleThreadPageSaver,
   createOlderSettledThreadAtoms,
+  createCascadeDialogs,
   createThreadEnvironmentAtoms,
   createThreadFamilyAtoms,
   resolveListedAncestorThreadRef,
@@ -116,16 +117,21 @@ const orchestration = createOrchestrationEnvironmentAtoms(connectionAtomRuntime,
 export const archivedSnapshotAtom = (environmentId: EnvironmentId) =>
   orchestration.archivedShellSnapshot({ environmentId, input: {} });
 
+export const cascadeDialogs = createCascadeDialogs(
+  async ({ message, retry, cancel }) => {
+    if (await confirm({ title: m(msg("Threads")), message, confirmText: m(msg("Retry")) })) {
+      await retry();
+    } else cancel();
+  },
+  (id) => appAtomRegistry.refresh(archivedSnapshotAtom(id)),
+);
+
 export const threadEnvironment = createThreadEnvironmentAtoms(
   connectionAtomRuntime,
   threadFamilies.snapshotAtom,
   environmentShell.commandHistoryAtom,
-  async ({ environmentId, message, retry }) => {
-    if (await confirm({ title: m(msg("Threads")), message, confirmText: m(msg("Retry")) })) {
-      await retry();
-      appAtomRegistry.refresh(archivedSnapshotAtom(environmentId));
-    }
-  },
+  cascadeDialogs.onPendingCascade,
+  cascadeDialogs.onLifecycleCommitted,
 );
 
 // The trial has no thread-tag filter setting, so no tag hides a thread.
