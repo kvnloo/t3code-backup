@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { mediaReferenceFileName, mediaUrlReference } from "@t3tools/client-runtime/media-reference";
 import { makePullRequestMediaKindAtom } from "@t3tools/client-runtime/pull-request-markdown";
+import { assetImageCacheKey } from "@t3tools/client-runtime/state/asset-image-cache-key";
 import { fetch } from "expo/fetch";
 import { useGT } from "gt-react-native";
 import { createContext, useContext, useState } from "react";
@@ -18,7 +19,6 @@ import { AppText } from "../../components/ui/AppText";
 import { pullRequestMediaResource } from "@t3tools/client-runtime/pull-request-markdown";
 import { refreshAssetUrl, useAssetUrlState, useRefreshAssetUrl } from "../../state/assets";
 import type { MarkdownImageSourceResolver } from "../../native/SelectableMarkdownText.types";
-import { assetImageCacheKey } from "../../lib/assetImageSource";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { MediaVideoPlayer } from "../../components/MediaVideoPlayer";
 import { VideoAttachmentTile } from "../../components/VideoAttachmentTile";
