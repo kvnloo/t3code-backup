@@ -107,7 +107,6 @@ const bootstrap = (
     ...remoteDeviceCommand(
       'command -v node >/dev/null 2>&1 || { echo "Node is missing from the non-interactive SSH PATH" >&2; exit 1; }; exec node',
       remoteDeviceScript(owner, mode),
-      { nodeBootstrap: true },
     ),
     timeoutMs: mode === "start" || mode === "agent-start" ? 1_300_000 : 45_000,
   }).pipe(

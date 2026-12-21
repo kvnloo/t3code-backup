@@ -41,9 +41,6 @@ it("passes bootstrap code through the remote login shell without reinterpreting 
   const command = remoteDeviceCommand(
     "exec node",
     `process.stdout.write(${JSON.stringify(value)});`,
-    {
-      nodeBootstrap: true,
-    },
   );
   const result = NodeChildProcess.spawnSync(
     windowsHost ? "powershell.exe" : "sh",
@@ -59,8 +56,8 @@ it("passes bootstrap code through the remote login shell without reinterpreting 
 });
 
 // Installed JDKs at these fixed paths would win over the fixtures, so the Java cases run without them.
-const hostFreeEnvironment = remoteDeviceEnvironment()
-  .replace(":/opt/homebrew/bin:/usr/local/bin", "")
+const hostFreeEnvironment = remoteDeviceEnvironment
+  .replaceAll(":/opt/homebrew/bin:/usr/local/bin", "")
   .replace(" /opt/android-studio/jbr", "")
   .replace(" /Applications/Android\\ Studio.app/Contents/jbr/Contents/Home", "");
 
@@ -88,7 +85,7 @@ const probeAndroid = (setup: (home: string) => Promise<Record<string, string>>, 
       await NodeFSP.writeFile(probe, remoteDeviceScript("fixture", "probe"));
       const result = await exec(
         "/bin/sh",
-        ["-c", `${remoteDeviceEnvironment()}\n"$NODE" "$PROBE" && ${after}`],
+        ["-c", `${remoteDeviceEnvironment}\n"$NODE" "$PROBE" && ${after}`],
         {
           env: {
             HOME: home,
@@ -322,18 +319,19 @@ it.effect.each([{ supported: true }, { supported: false }])(
           await executable(NodePath.join(directory, tool), `echo configured-${tool}`);
           await executable(NodePath.join(fallback, tool), `echo wrong-${tool}`);
         }
-        for (const tool of ["node", "npm"]) {
+        for (const tool of ["node", "npm", "ffmpeg"]) {
           const probe = (status: number) => `if [ "$1" = "-e" ]; then exit ${status}; fi`;
           await executable(NodePath.join(bin, tool), `${probe(supported ? 0 : 1)}\necho selected`);
           await executable(NodePath.join(fallback, tool), `${probe(0)}\necho fallback`);
         }
-        const script = `${remoteDeviceEnvironment({ nodeBootstrap: true })}\nnode; npm; adb; java`;
-        const result = await exec("/bin/sh", ["-c", script], {
+        const command = remoteDeviceCommand("node; npm; ffmpeg; adb; java");
+        const stdout = NodeChildProcess.execFileSync("/bin/sh", ["-s"], {
+          input: command.stdin,
+          encoding: "utf8",
           env: { HOME: home, PATH: bin, JAVA_HOME: jvm, ANDROID_HOME: sdk },
         });
-        expect(result.stdout).toBe(
-          (supported ? "selected\nselected\n" : "fallback\nfallback\n") +
-            "configured-adb\nconfigured-java\n",
+        expect(stdout).toBe(
+          (supported ? "selected\n" : "fallback\n").repeat(3) + "configured-adb\nconfigured-java\n",
         );
       } finally {
         await NodeFSP.rm(home, { recursive: true, force: true });

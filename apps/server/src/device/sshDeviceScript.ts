@@ -12,24 +12,19 @@ const nodeSupported = `((version) => { const [major, minor] = version.split(".")
 // Shells drop NUL, and Git for Windows sh drops CR, while reading script source.
 const printfEscaped = (value: string) =>
   value.replaceAll("\\", "\\\\").replaceAll("\r", "\\0015").replaceAll("\0", "\\0000");
-export const remoteDeviceCommand = (
-  script: string,
-  stdin?: string,
-  options?: { readonly nodeBootstrap?: boolean },
-) => ({
+export const remoteDeviceCommand = (script: string, stdin?: string) => ({
   remoteCommandArgs: ["sh", "-s"],
   stdin:
-    remoteDeviceEnvironment(options) +
+    remoteDeviceEnvironment +
     (stdin === undefined
       ? `${script} </dev/null\n`
       : `printf %b ${quoteRemoteArg(printfEscaped(stdin))} | { ${script}; }\n`),
 });
 
-export const remoteDeviceEnvironment = (options?: {
-  readonly nodeBootstrap?: boolean;
-}) => `export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
-export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
-${options?.nodeBootstrap ? `node -e 'process.exit(${nodeSupported}(process.versions.node) ? 0 : 1)' 2>/dev/null || export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"` : ""}
+export const remoteDeviceEnvironment = `export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+device_common_path="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+export PATH="$PATH:$device_common_path"
+node -e 'process.exit(${nodeSupported}(process.versions.node) ? 0 : 1)' </dev/null 2>/dev/null || export PATH="$device_common_path:$PATH"
 if [ -z "$ANDROID_HOME" ]; then
   if [ -n "$ANDROID_SDK_ROOT" ]; then export ANDROID_HOME="$ANDROID_SDK_ROOT";
   elif [ -d "$HOME/Library/Android/sdk" ]; then export ANDROID_HOME="$HOME/Library/Android/sdk";
