@@ -42,11 +42,12 @@ export const olderSettledThreads = createOlderSettledThreadAtoms(
   environmentShell.stateAtom,
 );
 export const cascadeDialogs = createCascadeDialogs(
-  async ({ message, signal, retry, cancel }) => {
+  async ({ message, failure, signal, retry, cancel }) => {
     const m = await getMessages();
     Dialog.confirm({
       queue: true,
       signal,
+      ...(failure ? { messageOnAbort: failure } : {}),
       title: m(msg("Threads")),
       message,
       confirmText: m(msg("Retry")),

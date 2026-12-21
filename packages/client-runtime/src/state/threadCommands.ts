@@ -108,6 +108,7 @@ type PendingCascade = {
 export function createCascadeDialogs(
   show: (dialog: {
     message: string;
+    failure: string | undefined;
     signal: AbortSignal;
     retry: () => Promise<void>;
     cancel: () => void;
@@ -148,9 +149,11 @@ export function createCascadeDialogs(
       dialog = controller;
       show({
         message: messages.join("\n\n"),
+        failure,
         signal: controller.signal,
         cancel() {
           if (dialog !== controller) return;
+          dialog = undefined;
           for (const notice of pending) current.get(threadKey(notice))?.remove();
         },
         async retry() {
