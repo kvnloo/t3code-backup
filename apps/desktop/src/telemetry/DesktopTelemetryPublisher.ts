@@ -9,6 +9,7 @@ import {
   type HostPowerSnapshot,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -24,6 +25,7 @@ import * as Stream from "effect/Stream";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronPowerMonitor from "../electron/ElectronPowerMonitor.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
+import * as DesktopLowPowerMode from "./DesktopLowPowerMode.ts";
 import * as DesktopRendererHistory from "./DesktopRendererHistory.ts";
 import * as DesktopShellEnvironment from "../shell/DesktopShellEnvironment.ts";
 
@@ -50,6 +52,7 @@ interface PowerState {
   readonly suspended: boolean;
   readonly suspendedEventPending: boolean;
   readonly onBattery: HostPowerSnapshot["onBattery"];
+  readonly lowPowerMode: HostPowerSnapshot["lowPowerMode"];
   readonly onBatteryEventPending: boolean;
   readonly thermalState: HostPowerSnapshot["thermalState"];
   readonly speedLimitPercent: Option.Option<number>;
@@ -134,6 +137,7 @@ function sampleInterval(
   if (
     power.suspended ||
     power.locked === "true" ||
+    power.lowPowerMode === "true" ||
     power.thermalState === "serious" ||
     power.thermalState === "critical"
   ) {
@@ -144,7 +148,9 @@ function sampleInterval(
 }
 
 /** @public */
-export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
+export const make = Effect.fn("desktop.telemetryPublisher.make")(function* (
+  readLowPowerMode: Effect.Effect<HostPowerSnapshot["lowPowerMode"]>,
+) {
   const electronApp = yield* ElectronApp.ElectronApp;
   const powerMonitor = yield* ElectronPowerMonitor.ElectronPowerMonitor;
   const shell = yield* ElectronShell.ElectronShell;
@@ -159,6 +165,7 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
     suspended: false,
     suspendedEventPending: false,
     onBattery: booleanState(yield* powerMonitor.isOnBatteryPower),
+    lowPowerMode: "unknown",
     onBatteryEventPending: false,
     thermalState: yield* powerMonitor.getCurrentThermalState,
     speedLimitPercent: Option.none(),
@@ -180,7 +187,11 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
   const updateCommitQueue = yield* Queue.unbounded<DesktopTelemetryCommitDesktopUpdate>();
   const updateCancellationQueue = yield* Queue.unbounded<DesktopTelemetryCancelDesktopUpdate>();
 
+  // A monotonic clock can pause during sleep. Power transitions also change
+  // OS saver settings independently of the regular probe interval.
+  let lastProbeNanos: bigint | undefined;
   const offer = (event: PowerEvent): void => {
+    if (event.type === "suspended" || event.type === "onBattery") lastProbeNanos = undefined;
     Queue.offerUnsafe(powerEvents, event);
   };
   yield* Effect.all(
@@ -207,6 +218,20 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
     /* Periodic telemetry sampling should not generate its own tracing traffic. */
     Effect.fnUntraced(
       function* (allowSuspendRecovery: boolean) {
+        const beforeProbe = yield* Ref.get(powerState);
+        const now = yield* Clock.monotonicTimeNanos;
+        const { active } = yield* Ref.get(hostPowerIntervals);
+        const probeInterval = Duration.max(active, CONSTRAINED_SAMPLE_INTERVAL);
+        let lowPowerMode = beforeProbe.lowPowerMode;
+        if (beforeProbe.suspended) {
+          lastProbeNanos = undefined;
+        } else if (
+          lastProbeNanos === undefined ||
+          now - lastProbeNanos >= Duration.toNanosUnsafe(probeInterval)
+        ) {
+          lastProbeNanos = now;
+          lowPowerMode = yield* readLowPowerMode;
+        }
         const sampledAt = yield* DateTime.now;
         const sampledAtUnixMs = DateTime.toEpochMillis(sampledAt);
         const demand = (yield* Ref.get(diagnosticsDemandSources)).size > 0;
@@ -242,6 +267,7 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
             latestPower.suspendedEventPending !== currentPower.suspendedEventPending;
           const next: PowerState = {
             ...latestPower,
+            lowPowerMode,
             idle: idleState(systemIdleState),
             locked: preserveEventLocked ? latestPower.locked : polledLocked,
             lockedEventPending:
@@ -270,7 +296,7 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
             locked: observedPower.locked,
             suspended: observedPower.suspended,
             onBattery: observedPower.onBattery,
-            lowPowerMode: "unknown",
+            lowPowerMode: observedPower.lowPowerMode,
             thermalState: observedPower.thermalState,
             stale: false,
             updatedAt: sampledAt,
@@ -432,4 +458,7 @@ export const make = Effect.fn("desktop.telemetryPublisher.make")(function* () {
   });
 });
 
-export const layer = Layer.effect(DesktopTelemetryPublisher, make());
+export const layer = Layer.effect(
+  DesktopTelemetryPublisher,
+  DesktopLowPowerMode.make().pipe(Effect.flatMap(make)),
+);
