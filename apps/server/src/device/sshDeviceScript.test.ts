@@ -121,9 +121,14 @@ it.effect("preserves shell metacharacters and newlines in remote arguments", () 
   }),
 );
 
-it.each(["success", "worker failure", "worker exit"] as const)(
-  "Windows agent-start relays the isolated worker's %s and cleans up the bootstrap",
-  async (scenario) => {
+it.each([
+  ["start", "success"],
+  ["agent-start", "success"],
+  ["agent-start", "worker failure"],
+  ["agent-start", "worker exit"],
+] as const)(
+  "Windows %s relays the isolated worker's %s and cleans up the bootstrap",
+  async (mode, scenario) => {
     const home = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-ssh-O'Neil-‘O’Brien‚‛-"));
     const execPath = "C:\\Program Files\\nodejs\\node.exe";
     const owner = "test-owner";
@@ -274,7 +279,7 @@ it.each(["success", "worker failure", "worker exit"] as const)(
           );
         }
       }
-      await run(remoteDeviceScript(owner, "agent-start"), false);
+      await run(remoteDeviceScript(owner, mode), false);
       expect(launches).toBe(1);
       expect(workers).toBe(scenario === "worker exit" ? 0 : 1);
       expect(launcherExitCode).toBe(scenario === "success" ? 0 : 1);
@@ -288,12 +293,16 @@ it.each(["success", "worker failure", "worker exit"] as const)(
       } else {
         expect(errors).toEqual([]);
         expect(messages).toHaveLength(1);
-        expect(JSON.parse(messages[0]!)).toMatchObject({
-          hubPort: 12345,
-          hubToken: "test-hub-token",
-          daemonPort: 23456,
-          token: "test-token",
-        });
+        const result = JSON.parse(messages[0]!);
+        expect(result).toMatchObject({ hubPort: 12345, hubToken: "test-hub-token" });
+        if (mode === "agent-start") {
+          expect(result).toMatchObject({ daemonPort: 23456, token: "test-token" });
+        } else {
+          expect(result).not.toHaveProperty("daemonPort");
+          expect(result).not.toHaveProperty("token");
+          expect(result).not.toHaveProperty("entryPath");
+          expect(NodeFS.existsSync(NodePath.join(state, "daemon.json"))).toBe(false);
+        }
       }
       expect(
         (await NodeFSP.readdir(state)).filter((name) => name.startsWith(".bootstrap-")),
