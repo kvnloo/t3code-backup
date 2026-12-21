@@ -455,6 +455,7 @@ export const openExternal = DesktopIpc.makeIpcMethod({
     return yield* shell.openExternal(
       url,
       Option.match(settings, { onNone: () => [], onSome: (value) => value.customUrlSchemeRules }),
+      yield* DesktopAppSettings.DesktopAppSettings,
     );
   }),
 });
