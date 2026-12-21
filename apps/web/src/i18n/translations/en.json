@@ -12251,5 +12251,14 @@
   "8dd67277f2d1cd24": "Approval for new devices is off, so a revoked device signed in to your T3 Connect account can connect again on its own.",
   "2a2edb6abfed5ac8": "Connect this environment to manage who can access it.",
   "084c575a3deafc62": "This connection does not have permission to manage access.",
-  "05eafb32f5469017": "Revoked access for all other devices"
+  "05eafb32f5469017": "Revoked access for all other devices",
+  "7392c0b1eae05da5": "This scheme can never be allowed.",
+  "ac472532e1b7f572": "This scheme needs an exact rule: a host and path with no wildcards.",
+  "5457983ab571fb07": "Use the form myapp://host/path/*",
+  "c8dd354ae9c03363": "Chat links that start with another app's scheme, like myapp://open/thing, do nothing unless a rule allows them. * matches any text. Add ?* or #* to also allow a query or fragment. T3 Code asks before a rule's first link opens each time it starts.",
+  "15b7be5f90da121a": "Remove all custom link rules",
+  "aff55f5e374a783b": ["Remove rule ", ["_gt_1"]],
+  "97769cd6b3bd421f": "New custom link rule",
+  "a8d3c4ad89ab2202": "Custom link rules",
+  "7bed88a5a0d3b140": "deep link url scheme app open allow protocol allowlist myapp"
 }

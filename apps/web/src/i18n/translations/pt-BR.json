@@ -12745,5 +12745,14 @@
   "8dd67277f2d1cd24": "A aprovação de novos dispositivos está desativada, então um dispositivo revogado conectado à sua conta T3 Connect pode se conectar novamente sozinho.",
   "2a2edb6abfed5ac8": "Conecte este ambiente para gerenciar quem pode acessá-lo.",
   "084c575a3deafc62": "Esta conexão não tem permissão para gerenciar o acesso.",
-  "05eafb32f5469017": "Acesso revogado para todos os outros dispositivos"
+  "05eafb32f5469017": "Acesso revogado para todos os outros dispositivos",
+  "7392c0b1eae05da5": "Este esquema nunca pode ser permitido.",
+  "ac472532e1b7f572": "Este esquema exige uma regra exata: host e caminho sem curingas.",
+  "5457983ab571fb07": "Use o formato myapp://host/caminho/*",
+  "c8dd354ae9c03363": "Links do chat que começam com o esquema de outro app, como myapp://open/thing, não fazem nada a menos que uma regra os permita. * corresponde a qualquer texto. Adicione ?* ou #* para permitir também consulta ou fragmento. O T3 Code pergunta antes de abrir o primeiro link de uma regra a cada inicialização.",
+  "15b7be5f90da121a": "Remover todas as regras de links personalizados",
+  "aff55f5e374a783b": ["Remover regra ", ["_gt_1"]],
+  "97769cd6b3bd421f": "Nova regra de link personalizado",
+  "a8d3c4ad89ab2202": "Regras de links personalizados",
+  "7bed88a5a0d3b140": "deep link esquema url app abrir permitir protocolo lista de permissões myapp"
 }
