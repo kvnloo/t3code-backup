@@ -5192,7 +5192,18 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
           yield* Effect.sleep(MCP_TOOL_RELOAD_SETTLE);
         }
       }
-      yield* prepareUserMcp(state, turnInput.threadId, directory, mcpSession);
+      yield* prepareUserMcp(
+        state,
+        turnInput.threadId,
+        directory,
+        connection.external
+          ? mcpSession
+          : yield* McpProviderSession.withCommandsOnFirstUse(mcpSession, {
+              agent: "opencode",
+              cwd: directory,
+              environment: { ...connection.environment, T3CODE_THREAD_ID: turnInput.threadId },
+            }),
+      );
       const instructions = [
         buildRuntimeInstructions({
           agentFeedback: mcpAvailable ? (turnInput.agentFeedback ?? "off") : "off",

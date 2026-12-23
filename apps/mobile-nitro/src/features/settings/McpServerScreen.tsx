@@ -67,7 +67,7 @@ function McpServerForm({ editor }: { readonly editor: Editor }) {
   const { id, mode, draft, choice } = editor;
   const saving = choice.saving.size > 0;
   const targets = editorTargets(editor, useAllToolsEnvironments());
-  const { listed, chosen, waiting, startup, fixed } = targets;
+  const { listed, chosen, waiting, canSetStartup, fixed } = targets;
   const fixedNote = toolFormFixedNote(targets);
   const several = listed.length > 1;
   const environmentProblem = toolFormEnvironmentProblem(targets, editor.attempted && !saving, m);
@@ -313,12 +313,12 @@ function McpServerForm({ editor }: { readonly editor: Editor }) {
             }}
           />
         </GroupedSection>
-        {http || startup === null ? null : (
+        {http ? null : (
           <GroupedSection key="startup" footer={m(STARTUP_HINT)}>
             <ToggleRow
               title={m(STARTUP_LABEL)}
               value={draft.eager}
-              disabled={fixed || startup === "locked"}
+              disabled={fixed || !canSetStartup}
               onChange={(eager) => update({ eager })}
             />
           </GroupedSection>
