@@ -172,8 +172,6 @@
   "4a6cef2560bb9a7d": [["first"], ", ", ["rest"]],
   "02e51bc910b0155a": "Todos los agentes de este entorno lo reciben.",
   "bf4c74081225126d": "Solo los agentes que trabajan en este proyecto lo reciben.",
-  "737cf82c622fa96f": "Iniciar con cada sesión de Claude",
-  "e9f136dec180ee7a": "Si no, Claude lo inicia la primera vez que usa una de sus herramientas. Actívalo para un servidor que vigile archivos o abra un puerto.",
   "c11300489c517d29": "T3 Code ya tiene un servidor con este nombre.",
   "4c8fdccc2aa47bd4": "Usa letras minúsculas, dígitos, - y _, empezando por una letra.",
   "8adcfd90f83553fa": "Escribe el comando que inicia el servidor.",
@@ -12835,5 +12833,7 @@
   "8dd67277f2d1cd24": "La aprobación de nuevos dispositivos está desactivada, así que un dispositivo revocado con sesión iniciada en tu cuenta de T3 Connect puede volver a conectarse por sí solo.",
   "2a2edb6abfed5ac8": "Conecta este entorno para gestionar quién puede acceder a él.",
   "084c575a3deafc62": "Esta conexión no tiene permiso para gestionar el acceso.",
-  "05eafb32f5469017": "Se revocó el acceso de todos los demás dispositivos"
+  "05eafb32f5469017": "Se revocó el acceso de todos los demás dispositivos",
+  "bac62ec12d456c64": "Iniciar con cada sesión",
+  "18865b1ff5d8d40d": "Si no, los agentes lo inician la primera vez que usan una de sus herramientas. Actívalo para un servidor que vigile archivos o abra un puerto."
 }

@@ -5989,8 +5989,6 @@
   "a9a28873cfcc18bd": "These servers apply to the whole environment. Select All projects to change them.",
   "a41fb26933aa649e": "Turn on the agents' own copy",
   "9a0aa0b29b94b524": "Turn off the agents' own copy",
-  "737cf82c622fa96f": "Start with every Claude session",
-  "e9f136dec180ee7a": "Claude otherwise starts it the first time it uses one of its tools. Turn this on for a server that watches files or opens a port.",
   "969c6dfdfacd5f51": "Needs attention",
   "ed16b7112186fcee": "Found in your agents",
   "4d1ac47e59ac5c68": "Uses SSE, which T3 Code doesn't support.",
@@ -7358,5 +7356,7 @@
   "6d29eb163aa86dc7": ["Expires in ", ["duration"]],
   "414ba0bf9da5e49a": "This connection cannot see when the link is used or revoked, so it may already have stopped working.",
   "248998a27f8071ad": "Anyone with this code can connect. It works once and is not shown again after you leave this page.",
-  "ba804d5da65a41af": "It disconnects now. If it is another device, it has to be approved here before it can connect again."
+  "ba804d5da65a41af": "It disconnects now. If it is another device, it has to be approved here before it can connect again.",
+  "bac62ec12d456c64": "Start with every session",
+  "18865b1ff5d8d40d": "Agents otherwise start it when they first use one of its tools. Turn this on for a server that watches files or opens a port."
 }

@@ -6241,8 +6241,6 @@
   "a9a28873cfcc18bd": "De här servrarna gäller hela miljön. Välj Alla projekt för att ändra dem.",
   "a41fb26933aa649e": "Slå på agenternas egen kopia",
   "9a0aa0b29b94b524": "Stäng av agenternas egen kopia",
-  "737cf82c622fa96f": "Starta med varje Claude-session",
-  "e9f136dec180ee7a": "Annars startar Claude den första gången ett av dess verktyg används. Slå på det för en server som bevakar filer eller öppnar en port.",
   "969c6dfdfacd5f51": "Behöver åtgärdas",
   "ed16b7112186fcee": "Hittade i dina agenter",
   "4d1ac47e59ac5c68": "Använder SSE, som T3 Code inte stöder.",
@@ -7610,5 +7608,7 @@
   "6d29eb163aa86dc7": ["Går ut om ", ["duration"]],
   "414ba0bf9da5e49a": "Den här anslutningen kan inte se när länken används eller återkallas, så den kan redan ha slutat fungera.",
   "248998a27f8071ad": "Alla som har koden kan ansluta. Den fungerar en gång och visas inte igen när du har lämnat sidan.",
-  "ba804d5da65a41af": "Den kopplas från nu. Om det är en annan enhet måste den godkännas här innan den kan ansluta igen."
+  "ba804d5da65a41af": "Den kopplas från nu. Om det är en annan enhet måste den godkännas här innan den kan ansluta igen.",
+  "bac62ec12d456c64": "Starta med varje session",
+  "18865b1ff5d8d40d": "Annars startar agenterna den första gången de använder ett av dess verktyg. Slå på det för en server som bevakar filer eller öppnar en port."
 }

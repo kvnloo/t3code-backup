@@ -172,8 +172,6 @@
   "4a6cef2560bb9a7d": [["first"], ", ", ["rest"]],
   "02e51bc910b0155a": "Każdy agent w tym środowisku go dostaje.",
   "bf4c74081225126d": "Dostają go tylko agenci pracujący w tym projekcie.",
-  "737cf82c622fa96f": "Uruchamiaj z każdą sesją Claude",
-  "e9f136dec180ee7a": "W przeciwnym razie Claude uruchamia go przy pierwszym użyciu jednego z jego narzędzi. Włącz dla serwera, który obserwuje pliki lub otwiera port.",
   "c11300489c517d29": "T3 Code ma już serwer o tej nazwie.",
   "4c8fdccc2aa47bd4": "Użyj małych liter, cyfr, - i _, zaczynając od litery.",
   "8adcfd90f83553fa": "Wpisz polecenie, które uruchamia serwer.",
@@ -13622,5 +13620,7 @@
   "8dd67277f2d1cd24": "Zatwierdzanie nowych urządzeń jest wyłączone, więc odwołane urządzenie zalogowane do Twojego konta T3 Connect może połączyć się ponownie samodzielnie.",
   "2a2edb6abfed5ac8": "Połącz to środowisko, aby zarządzać tym, kto ma do niego dostęp.",
   "084c575a3deafc62": "To połączenie nie ma uprawnienia do zarządzania dostępem.",
-  "05eafb32f5469017": "Unieważniono dostęp wszystkich innych urządzeń"
+  "05eafb32f5469017": "Unieważniono dostęp wszystkich innych urządzeń",
+  "bac62ec12d456c64": "Uruchamiaj z każdą sesją",
+  "18865b1ff5d8d40d": "W przeciwnym razie agenci uruchamiają go przy pierwszym użyciu jednego z jego narzędzi. Włącz dla serwera, który obserwuje pliki lub otwiera port."
 }

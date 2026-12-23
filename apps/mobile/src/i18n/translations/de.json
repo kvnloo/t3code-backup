@@ -6625,8 +6625,6 @@
   "a9a28873cfcc18bd": "Diese Server gelten für die gesamte Umgebung. Wähle „Alle Projekte“, um sie zu ändern.",
   "a41fb26933aa649e": "Eigene Kopie der Agenten aktivieren",
   "9a0aa0b29b94b524": "Eigene Kopie der Agenten deaktivieren",
-  "737cf82c622fa96f": "Mit jeder Claude-Sitzung starten",
-  "e9f136dec180ee7a": "Sonst startet Claude ihn, sobald es zum ersten Mal eines seiner Tools nutzt. Schalte das für Server ein, die Dateien überwachen oder einen Port öffnen.",
   "969c6dfdfacd5f51": "Erfordert Aufmerksamkeit",
   "ed16b7112186fcee": "In deinen Agenten gefunden",
   "4d1ac47e59ac5c68": "Nutzt SSE, was T3 Code nicht unterstützt.",
@@ -8010,5 +8008,7 @@
   "6d29eb163aa86dc7": ["Läuft in ", ["duration"], " ab"],
   "414ba0bf9da5e49a": "Diese Verbindung kann nicht sehen, wann der Link verwendet oder widerrufen wird. Er funktioniert also möglicherweise schon nicht mehr.",
   "248998a27f8071ad": "Jeder mit diesem Code kann sich verbinden. Er funktioniert einmal und wird nach dem Verlassen dieser Seite nicht mehr angezeigt.",
-  "ba804d5da65a41af": "Er wird jetzt getrennt. Ist es ein anderes Gerät, muss es hier genehmigt werden, bevor es sich erneut verbinden kann."
+  "ba804d5da65a41af": "Er wird jetzt getrennt. Ist es ein anderes Gerät, muss es hier genehmigt werden, bevor es sich erneut verbinden kann.",
+  "bac62ec12d456c64": "Mit jeder Sitzung starten",
+  "18865b1ff5d8d40d": "Sonst starten Agenten ihn, sobald sie zum ersten Mal eines seiner Tools nutzen. Schalte das für Server ein, die Dateien überwachen oder einen Port öffnen."
 }

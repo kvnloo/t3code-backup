@@ -6499,8 +6499,6 @@
   "a9a28873cfcc18bd": "Ces serveurs s'appliquent à tout l'environnement. Sélectionnez Tous les projets pour les modifier.",
   "a41fb26933aa649e": "Activer la copie propre aux agents",
   "9a0aa0b29b94b524": "Désactiver la copie propre aux agents",
-  "737cf82c622fa96f": "Démarrer à chaque session Claude",
-  "e9f136dec180ee7a": "Sinon, Claude le démarre à la première utilisation d’un de ses outils. Activez cette option pour un serveur qui surveille des fichiers ou ouvre un port.",
   "969c6dfdfacd5f51": "Requiert votre attention",
   "ed16b7112186fcee": "Trouvés dans vos agents",
   "4d1ac47e59ac5c68": "Utilise SSE, que T3 Code ne prend pas en charge.",
@@ -7870,5 +7868,7 @@
   "6d29eb163aa86dc7": ["Expire dans ", ["duration"]],
   "414ba0bf9da5e49a": "Cette connexion ne peut pas voir quand le lien est utilisé ou révoqué : il ne fonctionne peut-être déjà plus.",
   "248998a27f8071ad": "Toute personne disposant de ce code peut se connecter. Il fonctionne une seule fois et n’est plus affiché une fois cette page quittée.",
-  "ba804d5da65a41af": "Il est déconnecté immédiatement. S’il s’agit d’un autre appareil, il doit être approuvé ici avant de pouvoir se reconnecter."
+  "ba804d5da65a41af": "Il est déconnecté immédiatement. S’il s’agit d’un autre appareil, il doit être approuvé ici avant de pouvoir se reconnecter.",
+  "bac62ec12d456c64": "Démarrer à chaque session",
+  "18865b1ff5d8d40d": "Sinon, les agents le démarrent à la première utilisation d’un de ses outils. Activez cette option pour un serveur qui surveille des fichiers ou ouvre un port."
 }

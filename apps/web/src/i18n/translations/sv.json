@@ -166,8 +166,6 @@
   "4a6cef2560bb9a7d": [["first"], ", ", ["rest"]],
   "02e51bc910b0155a": "Alla agenter i den här miljön får den.",
   "bf4c74081225126d": "Bara agenter som arbetar i det här projektet får den.",
-  "737cf82c622fa96f": "Starta med varje Claude-session",
-  "e9f136dec180ee7a": "Annars startar Claude den första gången ett av dess verktyg används. Slå på det för en server som bevakar filer eller öppnar en port.",
   "c11300489c517d29": "T3 Code har redan en server med det här namnet.",
   "4c8fdccc2aa47bd4": "Använd gemener, siffror, - och _, och börja med en bokstav.",
   "8adcfd90f83553fa": "Ange kommandot som startar servern.",
@@ -12575,5 +12573,7 @@
   "8dd67277f2d1cd24": "Godkännande för nya enheter är avstängt, så en återkallad enhet som är inloggad på ditt T3 Connect-konto kan ansluta igen på egen hand.",
   "2a2edb6abfed5ac8": "Anslut miljön för att hantera vem som har åtkomst till den.",
   "084c575a3deafc62": "Den här anslutningen har inte behörighet att hantera åtkomst.",
-  "05eafb32f5469017": "Återkallade åtkomsten för alla andra enheter"
+  "05eafb32f5469017": "Återkallade åtkomsten för alla andra enheter",
+  "bac62ec12d456c64": "Starta med varje session",
+  "18865b1ff5d8d40d": "Annars startar agenterna den första gången de använder ett av dess verktyg. Slå på det för en server som bevakar filer eller öppnar en port."
 }

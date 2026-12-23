@@ -6940,8 +6940,6 @@
   "a9a28873cfcc18bd": "Te serwery dotyczą całego środowiska. Wybierz Wszystkie projekty, aby je zmienić.",
   "a41fb26933aa649e": "Włącz własną kopię agentów",
   "9a0aa0b29b94b524": "Wyłącz własną kopię agentów",
-  "737cf82c622fa96f": "Uruchamiaj z każdą sesją Claude",
-  "e9f136dec180ee7a": "W przeciwnym razie Claude uruchamia go przy pierwszym użyciu jednego z jego narzędzi. Włącz dla serwera, który obserwuje pliki lub otwiera port.",
   "969c6dfdfacd5f51": "Wymaga uwagi",
   "ed16b7112186fcee": "Znalezione u Twoich agentów",
   "4d1ac47e59ac5c68": "Używa SSE, którego T3 Code nie obsługuje.",
@@ -8467,5 +8465,7 @@
   "6d29eb163aa86dc7": ["Wygasa za ", ["duration"]],
   "414ba0bf9da5e49a": "To połączenie nie widzi, kiedy link zostanie użyty lub unieważniony, więc link może już nie działać.",
   "248998a27f8071ad": "Każdy, kto ma ten kod, może się połączyć. Działa raz i nie zostanie ponownie pokazany po opuszczeniu tej strony.",
-  "ba804d5da65a41af": "Zostanie teraz rozłączony. Jeśli to inne urządzenie, musi zostać tu zatwierdzone, zanim będzie mogło połączyć się ponownie."
+  "ba804d5da65a41af": "Zostanie teraz rozłączony. Jeśli to inne urządzenie, musi zostać tu zatwierdzone, zanim będzie mogło połączyć się ponownie.",
+  "bac62ec12d456c64": "Uruchamiaj z każdą sesją",
+  "18865b1ff5d8d40d": "W przeciwnym razie agenci uruchamiają go przy pierwszym użyciu jednego z jego narzędzi. Włącz dla serwera, który obserwuje pliki lub otwiera port."
 }
