@@ -1819,6 +1819,7 @@ function ThreadDetailBody(
     threadId: props.selectedThread.id,
     detailRef: props.selectedThreadDetailRef,
     workspaceRoot: props.threadCwd,
+    projectRoot: props.projectWorkspaceRoot,
     childThreadInputs,
     onOpenAgents: hasSubagents
       ? () => {
