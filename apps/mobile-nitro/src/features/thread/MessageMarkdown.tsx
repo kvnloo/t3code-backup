@@ -67,8 +67,8 @@ import {
   environmentProjects,
   environmentThreadDetails,
   environmentThreadShells,
-  projectAtomOrNone,
   threadFamilies,
+  threadProjectRootAtom,
 } from "../../state/threads.ts";
 import { ActivityIndicator } from "../../ui/ActivityIndicator.tsx";
 import { Pressable } from "../../ui/Pressable.tsx";
@@ -251,17 +251,7 @@ async function findReplyFile(
 function threadWorkspaceRoot(threadRef: ScopedThreadRef): string | null {
   return (
     appAtomRegistry.get(environmentThreadDetails.worktreePathAtom(threadRef)) ??
-    threadProjectRoot(threadRef)
-  );
-}
-
-/** The project's own folder, which a worktree thread does not run in. */
-function threadProjectRoot(threadRef: ScopedThreadRef): string | null {
-  const projectId = appAtomRegistry.get(environmentThreadDetails.threadAtom(threadRef))?.projection
-    .thread.projectId;
-  return (
-    appAtomRegistry.get(projectAtomOrNone(threadRef.environmentId, projectId))?.workspaceRoot ??
-    null
+    appAtomRegistry.get(threadProjectRootAtom(threadRef))
   );
 }
 
@@ -603,6 +593,7 @@ function threadLinkMenusJson(
   threadRef: ScopedThreadRef,
   directory: string | null,
   workspaceRoot: string | null,
+  projectRoot: string | null,
   checkpoints: ReadonlyArray<ThreadCheckpointSummary>,
   resolve: MessageResolver,
 ): string {
@@ -623,7 +614,6 @@ function threadLinkMenusJson(
   const tunnelOff = readEnvironmentPreviewTunnelOff(threadRef.environmentId);
   const appOrigins = readEnvironmentAppOrigins(threadRef.environmentId);
   const homeDirectory = environmentHomeDirectory(threadRef.environmentId);
-  const projectRoot = threadProjectRoot(threadRef);
   const menus = [];
   for (const [url, kindUrl] of urls) {
     const target = messageLinkTarget(kindUrl, tunnelOff, appOrigins);
@@ -706,7 +696,11 @@ function runLinkMenuAction(
       const path =
         id === "copy-full-path"
           ? paths?.fullPath
-          : relativePathToCopy(paths, workspaceRoot, threadProjectRoot(threadRef));
+          : relativePathToCopy(
+              paths,
+              workspaceRoot,
+              appAtomRegistry.get(threadProjectRootAtom(threadRef)),
+            );
       if (path != null) copyText(formatFilePathForClipboard(path, paths?.fullPath ?? path));
       return;
     }
@@ -749,12 +743,9 @@ function runLinkMenuAction(
 }
 
 function useThreadWorkspaceRoot(threadRef: ScopedThreadRef): string | null {
-  const thread = useAtomValue(environmentThreadDetails.threadAtom(threadRef));
   const worktreePath = useAtomValue(environmentThreadDetails.worktreePathAtom(threadRef));
-  const project = useAtomValue(
-    projectAtomOrNone(threadRef.environmentId, thread?.projection.thread.projectId),
-  );
-  return worktreePath ?? project?.workspaceRoot ?? null;
+  const projectRoot = useAtomValue(threadProjectRootAtom(threadRef));
+  return worktreePath ?? projectRoot;
 }
 
 function openImageInPreview(
@@ -1076,9 +1067,18 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
   const checkpoints = useOptionalAtomValue(
     hasLinkMenus ? environmentThreadDetails.checkpointSummariesAtom(diffRef) : null,
   );
+  const projectRoot = useOptionalAtomValue(hasLinkMenus ? threadProjectRootAtom(threadRef) : null);
   const linkMenusJson = useMemo(() => {
     const links = hasLinkMenus
-      ? threadLinkMenusJson(text, threadRef, directory, workspaceRoot, checkpoints ?? [], m)
+      ? threadLinkMenusJson(
+          text,
+          threadRef,
+          directory,
+          workspaceRoot,
+          projectRoot,
+          checkpoints ?? [],
+          m,
+        )
       : "";
     if (!videoLinks?.aliases.length) return links;
     // Default menus copy the rendered destination, even during streaming.
@@ -1090,7 +1090,17 @@ const MessageMarkdownContent = memo(function MessageMarkdownContent(
       items.push({ id: "share-video", label: m(msg("Share link")), icon: "square.and.arrow.up" });
     }
     return joinLinksJson(JSON.stringify(videoLinks.aliases.map((url) => ({ url, items }))), links);
-  }, [hasLinkMenus, text, videoLinks, threadRef, directory, workspaceRoot, checkpoints, m]);
+  }, [
+    hasLinkMenus,
+    text,
+    videoLinks,
+    threadRef,
+    directory,
+    workspaceRoot,
+    projectRoot,
+    checkpoints,
+    m,
+  ]);
   const onLinkMenuAction = useCallback(
     (url: string, id: string) => {
       const target = videoLinks?.targets.get(url);
