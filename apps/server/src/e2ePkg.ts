@@ -1,0 +1,10 @@
+// @ts-nocheck -- throwaway e2e proof: the packaged app has Node's inspector fused off, so drive it over Chromium's port
+import * as CP from "node:child_process"; import * as FS from "node:fs"; import * as P from "node:path"; import { sleep } from "./e2eSrv.ts"; import * as D from "./e2eDesk.ts";
+export async function launchPkg(root, settings, extra, exe) {
+  const home = P.join(root, "home"), ud = P.join(home, "userdata"); FS.mkdirSync(ud, { recursive: true }); FS.writeFileSync(P.join(ud, "settings.json"), JSON.stringify(settings)); const runtime = P.join(ud, "server-runtime.json");
+  const c = CP.spawn(exe, ["--remote-debugging-port=0", "--enable-logging=stderr"], { cwd: P.dirname(exe), env: D.cleanEnv({ T3CODE_HOME: home, T3CODE_DESKTOP_USER_DATA_DIR: P.join(root, "ud"), T3CODE_DISABLE_AUTO_UPDATE: "true", ...extra }), stdio: ["ignore", "pipe", "pipe"] }); let log = ""; c.stdout.on("data", (d) => (log += d)); c.stderr.on("data", (d) => (log += d));
+  const need = (n, f) => D.until(f, 90_000).then((v) => { if (!v) throw new Error(`packaged app: no ${n}, exit ${c.exitCode}: ${log.slice(-2500)}`); return v; });
+  const ws = await need("debugging port", () => /DevTools listening on (ws:\/\/\S+)/.exec(log)?.[1]), b = await D.pw().chromium.connectOverCDP(ws);
+  const page = await need("window", async () => { for (const p of b.contexts().flatMap((x) => x.pages())) if (await p.evaluate(() => !!window.desktopBridge).catch(() => false)) return p; }); await need("server", () => FS.existsSync(runtime)); await sleep(2000);
+  return { page, home, log: () => log, go: async (h) => { await page.evaluate((h) => { location.hash = h; }, h); await sleep(1500); }, onboarded: async () => { await page.evaluate(async () => { const n = (await window.desktopBridge.getClientSettings()) ?? {}; await window.desktopBridge.setClientSettings({ ...n, onboardingCompletedAt: new Date().toISOString() }); }); await page.reload(); await sleep(3000); }, close: async () => { await b.close().catch(() => {}); CP.spawnSync("taskkill", ["/PID", String(c.pid), "/T", "/F"]); await sleep(1000); } };
+}
