@@ -8587,6 +8587,7 @@
   "a8f1086a51ee475d": "Remove variable",
   "6c0859dc1af3b156": "Every agent gets it from T3 Code. The agent's own config stays as it is.",
   "c6441dec648218e1": "Every agent in this environment gets it.",
+  "14873c2528ae2ff6": "Only agents working in this project get it. It replaces an environment server with the same name.",
   "dc634d8a4725cea7": "URL",
   "4b38d6d240fa28ea": "Arguments, one per line",
   "6447d18e36447191": "Headers",

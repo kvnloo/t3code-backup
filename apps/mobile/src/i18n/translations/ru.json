@@ -1505,6 +1505,7 @@
   "66436082d2f0231b": ["Добавить ", ["server"], " в T3 Code"],
   "dd93409ad3cb22af": "Каждый агент получает его от T3 Code. Собственная конфигурация агента не меняется.",
   "02e51bc910b0155a": "Его получает каждый агент в этом окружении.",
+  "114a000138497bbb": "Его получают только агенты, работающие в этом проекте. Он заменяет сервер окружения с тем же именем.",
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "Порядок вкладок",
   "2d1af586539c9b77": "Скрыта",

@@ -9760,6 +9760,7 @@
   "a8f1086a51ee475d": "Usuń zmienną",
   "6c0859dc1af3b156": "Każdy agent dostaje go od T3 Code. Własna konfiguracja agenta pozostaje bez zmian.",
   "c6441dec648218e1": "Każdy agent w tym środowisku go dostaje.",
+  "14873c2528ae2ff6": "Dostają go tylko agenci pracujący w tym projekcie. Zastępuje serwer środowiska o tej samej nazwie.",
   "dc634d8a4725cea7": "URL",
   "4b38d6d240fa28ea": "Argumenty, jeden na wiersz",
   "6447d18e36447191": "Nagłówki",

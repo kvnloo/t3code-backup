@@ -1507,6 +1507,7 @@
   "66436082d2f0231b": [["server"], " zu T3 Code hinzufügen"],
   "dd93409ad3cb22af": "Jeder Agent erhält ihn über T3 Code. Die eigene Konfiguration des Agenten bleibt unverändert.",
   "02e51bc910b0155a": "Jeder Agent in dieser Umgebung erhält ihn.",
+  "114a000138497bbb": "Nur Agenten, die in diesem Projekt arbeiten, erhalten ihn. Er ersetzt einen gleichnamigen Server der Umgebung.",
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "Tab-Reihenfolge",
   "2d1af586539c9b77": "Ausgeblendet",

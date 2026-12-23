@@ -8,6 +8,7 @@ import {
   type McpServerDraft,
   type McpVariableDraft,
 } from "@t3tools/client-runtime/mcp-server-form";
+import { definedMcpServers } from "@t3tools/client-runtime/tools-settings";
 import { msg } from "gt-i18n";
 import { useNavigation, useRoute } from "nitro-ui-navigation";
 import type { StackNavigationProp } from "nitro-ui-navigation";
@@ -40,13 +41,16 @@ const useMcpServerEditor = () => useAtomValue(mcpServerEditorAtom);
 
 const useServerNames = (editor: Editor) =>
   Object.keys(
-    useAtomValue(serverEnvironment.settingsValueAtom(editor.environmentId))?.mcpServers ?? {},
+    definedMcpServers(
+      useAtomValue(serverEnvironment.settingsValueAtom(editor.environmentId)),
+      editor.projectId,
+    ),
   );
 
 // UIKit can't present the sign-in sheet while this one slides away.
 const SHEET_CLOSE_MS = 600;
 
-/** apps/mobile's McpServerSheet: adds, edits or imports one of an environment's MCP servers. */
+/** apps/mobile's McpServerSheet: adds, edits or imports an MCP server for an environment or a project. */
 export function McpServerScreen() {
   const editor = useMcpServerEditor();
   return editor === null ? <SettingsPage>{null}</SettingsPage> : <McpServerForm editor={editor} />;
@@ -149,7 +153,13 @@ function McpServerForm({ editor }: { readonly editor: Editor }) {
           footer={[
             mode.kind === "import"
               ? m(msg("Every agent gets it from T3 Code. The agent's own config stays as it is."))
-              : m(msg("Every agent in this environment gets it.")),
+              : editor.projectId === undefined
+                ? m(msg("Every agent in this environment gets it."))
+                : m(
+                    msg(
+                      "Only agents working in this project get it. It replaces an environment server with the same name.",
+                    ),
+                  ),
             ...(mode.kind === "import" && mode.server.dropped.length > 0
               ? [
                   m(

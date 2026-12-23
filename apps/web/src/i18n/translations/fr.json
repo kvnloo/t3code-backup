@@ -9177,6 +9177,7 @@
   "a8f1086a51ee475d": "Retirer la variable",
   "6c0859dc1af3b156": "Chaque agent le reçoit de T3 Code. La configuration propre de l’agent reste inchangée.",
   "c6441dec648218e1": "Chaque agent de cet environnement le reçoit.",
+  "14873c2528ae2ff6": "Seuls les agents qui travaillent dans ce projet le reçoivent. Il remplace un serveur de l'environnement portant le même nom.",
   "dc634d8a4725cea7": "URL",
   "4b38d6d240fa28ea": "Arguments, un par ligne",
   "6447d18e36447191": "En-têtes",

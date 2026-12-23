@@ -1493,6 +1493,7 @@
   "66436082d2f0231b": [["server"], " を T3 Code に追加"],
   "dd93409ad3cb22af": "すべてのエージェントが T3 Code から利用します。エージェント自身の設定は変わりません。",
   "02e51bc910b0155a": "この環境のすべてのエージェントが利用します。",
+  "114a000138497bbb": "このプロジェクトで作業するエージェントだけが利用できます。同じ名前の環境のサーバーがある場合は、それを置き換えます。",
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "タブの順序",
   "2d1af586539c9b77": "非表示",

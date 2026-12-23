@@ -1479,6 +1479,7 @@
   "66436082d2f0231b": ["Add ", ["server"], " to T3 Code"],
   "dd93409ad3cb22af": "Every agent gets it from T3 Code. The agent's own config stays as it is.",
   "02e51bc910b0155a": "Every agent in this environment gets it.",
+  "114a000138497bbb": "Only agents working in this project get it. It replaces an environment server with the same name.",
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "Tab order",
   "2d1af586539c9b77": "Hidden",

@@ -1475,6 +1475,7 @@
   "66436082d2f0231b": ["将 ", ["server"], " 添加到 T3 Code"],
   "dd93409ad3cb22af": "每个智能体都从 T3 Code 获取它。智能体自己的配置保持不变。",
   "02e51bc910b0155a": "此环境中的每个智能体都会获取它。",
+  "114a000138497bbb": "只有在此项目中工作的智能体才会获取它。它会替换此环境中的同名服务器。",
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "标签顺序",
   "2d1af586539c9b77": "已隐藏",

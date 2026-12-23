@@ -9351,6 +9351,7 @@
   "a8f1086a51ee475d": "Variable entfernen",
   "6c0859dc1af3b156": "Jeder Agent erhält ihn über T3 Code. Die eigene Konfiguration des Agenten bleibt unverändert.",
   "c6441dec648218e1": "Jeder Agent in dieser Umgebung erhält ihn.",
+  "14873c2528ae2ff6": "Nur Agenten, die in diesem Projekt arbeiten, erhalten ihn. Er ersetzt einen gleichnamigen Server der Umgebung.",
   "dc634d8a4725cea7": "URL",
   "4b38d6d240fa28ea": "Argumente, eines pro Zeile",
   "6447d18e36447191": "Header",

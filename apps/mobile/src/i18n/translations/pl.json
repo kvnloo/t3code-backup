@@ -1489,6 +1489,7 @@
   "66436082d2f0231b": ["Dodaj ", ["server"], " do T3 Code"],
   "dd93409ad3cb22af": "Każdy agent dostaje go od T3 Code. Własna konfiguracja agenta pozostaje bez zmian.",
   "02e51bc910b0155a": "Każdy agent w tym środowisku go dostaje.",
+  "114a000138497bbb": "Dostają go tylko agenci pracujący w tym projekcie. Zastępuje serwer środowiska o tej samej nazwie.",
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "Kolejność kart",
   "2d1af586539c9b77": "Ukryte",

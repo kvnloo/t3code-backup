@@ -83,6 +83,32 @@ export function projectMcpServerConfigs(
   );
 }
 
+/** The servers one place defines: the environment, or with `projectId` that project. */
+export function definedMcpServers(
+  settings: Pick<ServerSettings, "mcpServers" | "projectSettingsOverrides"> | null,
+  projectId: ProjectId | undefined,
+): Readonly<Record<string, McpServerConfig>> {
+  return projectId === undefined
+    ? (settings?.mcpServers ?? {})
+    : projectMcpServerConfigs(settings, projectId);
+}
+
+/** Saves one server where it's defined. A save replaces a project's whole entry, so the rest goes along. */
+export function saveMcpServerPatch(
+  settings: Pick<ServerSettings, "projectSettingsOverrides">,
+  projectId: ProjectId | undefined,
+  name: string,
+  config: McpServerConfig,
+): ServerSettingsPatch {
+  if (projectId === undefined) return { mcpServers: { [name]: config } };
+  const entry = settings.projectSettingsOverrides[projectId];
+  return {
+    projectSettingsOverrides: {
+      [projectId]: { ...entry, mcpServers: { ...entry?.mcpServers, [name]: config } },
+    },
+  };
+}
+
 /** An MCP server an agent couldn't start in a thread, and the provider that reported it. */
 export interface McpServerFailure extends McpStartupFailure {
   readonly instanceId: ProviderInstanceId;

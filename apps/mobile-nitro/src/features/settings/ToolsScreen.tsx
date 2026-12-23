@@ -31,6 +31,7 @@ import {
   projectMcpServerConfigs,
   removeMcpServer,
   removeMcpServerCopy,
+  saveMcpServerPatch,
   type McpServerCommands,
   type McpServerFailure,
   type McpServerSource,
@@ -106,7 +107,7 @@ const quiet = { reportFailure: false, reportDefect: false } as const;
 /**
  * apps/mobile's Settings → Tools, as on web: each environment's own MCP servers with the sign-ins
  * T3 holds for them, and the servers its agents load from their own configs, ready to add. With a
- * project selected, the servers that project adds come first.
+ * project selected, that project's own servers come first and can be added there.
  */
 export function ToolsScreen() {
   const m = useMessages();
@@ -177,7 +178,10 @@ function EnvironmentTools(props: {
     projectScoped ? projects.map((project) => project.id) : null,
   );
   // A server just added at an address signs in as soon as its row shows it offers one.
-  const [signInNext, setSignInNext] = useState<string | null>(null);
+  const [signInNext, setSignInNext] = useState<{
+    readonly name: string;
+    readonly projectId: ProjectId | undefined;
+  } | null>(null);
   // Changing servers and reading other agents' configs both need the providers permission.
   const canManage = useAtomValue(
     serverEnvironment.mcpGatewaySignInStart.permissionAtom(environmentId),
@@ -233,12 +237,13 @@ function EnvironmentTools(props: {
     );
   };
   const navigation = useNavigation<StackNavigationProp<SettingsRoutes>>();
-  const openForm = (mode: McpServerFormMode) => {
+  const openForm = (mode: McpServerFormMode, projectId?: ProjectId) => {
     startMcpServerEditor({
       environmentId,
+      projectId,
       mode,
       onAdded: (name, config) => {
-        if (config.transport.type === "http") setSignInNext(name);
+        if (config.transport.type === "http") setSignInNext({ name, projectId });
       },
     });
     navigation.navigate("McpServer");
@@ -290,7 +295,7 @@ function EnvironmentTools(props: {
       ) : null}
       {projects.map((project) => {
         const configs = projectMcpServerConfigs(settings, project.id);
-        return Object.keys(configs).length === 0 ? null : (
+        return !canManage && Object.keys(configs).length === 0 ? null : (
           <McpServerSections
             key={project.id}
             environmentId={environmentId}
@@ -306,6 +311,18 @@ function EnvironmentTools(props: {
             canEdit={canChange}
             editDisabledReason={writeDisabledReason}
             lockedReason={lockedReason}
+            onEdit={(name, config) => openForm({ kind: "edit", name, config }, project.id)}
+            signInNext={signInNext?.projectId === project.id ? signInNext.name : null}
+            onSignInNextHandled={() => setSignInNext(null)}
+            {...(canManage
+              ? {
+                  add: {
+                    disabled: !canChange || addLockedReason !== undefined,
+                    lockedReason: addLockedReason,
+                    onPress: () => openForm({ kind: "add" }, project.id),
+                  },
+                }
+              : {})}
             run={run}
           />
         );
@@ -320,9 +337,9 @@ function EnvironmentTools(props: {
         editDisabledReason={editDisabledReason}
         lockedReason={lockedReason}
         onEdit={(name, config) => openForm({ kind: "edit", name, config })}
-        signInNext={signInNext}
+        signInNext={signInNext && !signInNext.projectId ? signInNext.name : null}
         onSignInNextHandled={() => setSignInNext(null)}
-        {...(canManage
+        {...(canManage && !projectScoped
           ? {
               add: {
                 disabled: !canEdit || addLockedReason !== undefined,
@@ -470,8 +487,7 @@ function McpServerSections(props: {
   readonly canEdit: boolean;
   readonly editDisabledReason: string | undefined;
   readonly lockedReason: (name: string) => string | undefined;
-  /** Absent where servers can't be edited, as for a project's own. */
-  readonly onEdit?: (name: string, config: McpServerConfig) => void;
+  readonly onEdit: (name: string, config: McpServerConfig) => void;
   readonly add?: {
     readonly disabled: boolean;
     readonly lockedReason: string | undefined;
@@ -498,16 +514,15 @@ function McpServerSections(props: {
     if (addedName === undefined) return;
     onSignInNextHandled?.();
     if (signInAdded) {
-      openMcpSignInSheet({ environmentId, target: { gateway: true, server: addedName } });
+      openMcpSignInSheet({
+        environmentId,
+        target: { gateway: true, server: addedName, ...(projectId && { projectId }) },
+      });
     }
-  }, [addedName, signInAdded, environmentId, onSignInNextHandled]);
+  }, [addedName, signInAdded, environmentId, projectId, onSignInNextHandled]);
 
   // An older server ignores the project and lists the environment's servers, shown below anyway.
-  if (
-    projectId !== undefined &&
-    query.data !== null &&
-    (query.data.projectId !== projectId || query.data.servers.length === 0)
-  ) {
+  if (projectId !== undefined && query.data !== null && query.data.projectId !== projectId) {
     return null;
   }
   const impact =
@@ -566,9 +581,11 @@ function McpServerSections(props: {
           <ToolRow
             title={m(msg("No MCP servers"))}
             detail={
-              canManage
-                ? m(msg("Add one here, or from the servers your agents use below."))
-                : m(msg("No MCP servers configured on this environment."))
+              project !== undefined
+                ? undefined
+                : canManage
+                  ? m(msg("Add one here, or from the servers your agents use below."))
+                  : m(msg("No MCP servers configured on this environment."))
             }
           />
         </GroupedSection>
@@ -628,7 +645,7 @@ function McpServerRow(props: {
   readonly canEdit: boolean;
   readonly lockedReason: string | undefined;
   readonly isRefreshing: boolean;
-  readonly onEdit: ((name: string, config: McpServerConfig) => void) | undefined;
+  readonly onEdit: (name: string, config: McpServerConfig) => void;
   readonly onRecheck: () => void;
   readonly run: Run;
 }) {
@@ -675,19 +692,20 @@ function McpServerRow(props: {
         primary: true,
       });
     }
-    if (onEdit && config !== undefined && config.enabled === false) {
+    if (config !== undefined && config.enabled === false) {
       actions.push({
         id: "turn-on",
         label: m(msg({ context: "lets agents load an MCP server again" })`Turn on`),
         disabled: busy || !props.canEdit,
-        onPress: () =>
-          void busyWhile(() =>
-            props.run(
-              saveCommand(environmentId, {
-                mcpServers: { [server.name]: { ...config, enabled: true } },
-              }),
-            ),
-          ),
+        onPress: () => {
+          const settings = appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId));
+          if (settings === null) return;
+          const patch = saveMcpServerPatch(settings, project?.id, server.name, {
+            ...config,
+            enabled: true,
+          });
+          void busyWhile(() => props.run(saveCommand(environmentId, patch)));
+        },
         primary: true,
       });
     }
@@ -720,12 +738,12 @@ function McpServerRow(props: {
         copy === null ? undefined : `${m(copy.label)} · ${m(copy.detail)}`,
         props.lockedReason,
       ]}
-      {...(onEdit && config !== undefined && props.canEdit && !busy
+      {...(config !== undefined && props.canEdit && !busy
         ? { onPress: () => onEdit(server.name, config) }
         : {})}
       trailing={
         actions.length > 0 ? (
-          <RowActions name={server.name} actions={actions} opensOnTap={onEdit !== undefined} />
+          <RowActions name={server.name} actions={actions} opensOnTap />
         ) : undefined
       }
     />

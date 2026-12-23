@@ -9076,6 +9076,7 @@
   "a8f1086a51ee475d": "Remover variável",
   "6c0859dc1af3b156": "Todo agente o recebe do T3 Code. A configuração do próprio agente continua como está.",
   "c6441dec648218e1": "Todo agente deste ambiente o recebe.",
+  "14873c2528ae2ff6": "Só os agentes que trabalham neste projeto o recebem. Ele substitui um servidor do ambiente com o mesmo nome.",
   "dc634d8a4725cea7": "URL",
   "4b38d6d240fa28ea": "Argumentos, um por linha",
   "6447d18e36447191": "Cabeçalhos",

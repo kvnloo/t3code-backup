@@ -1479,6 +1479,7 @@
   "66436082d2f0231b": ["Ajouter ", ["server"], " à T3 Code"],
   "dd93409ad3cb22af": "Chaque agent le reçoit de T3 Code. La configuration propre de l’agent reste inchangée.",
   "02e51bc910b0155a": "Chaque agent de cet environnement le reçoit.",
+  "114a000138497bbb": "Seuls les agents qui travaillent dans ce projet le reçoivent. Il remplace un serveur de l'environnement portant le même nom.",
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "Ordre des onglets",
   "2d1af586539c9b77": "Masqué",

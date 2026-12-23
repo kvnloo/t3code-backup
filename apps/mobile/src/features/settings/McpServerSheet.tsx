@@ -19,7 +19,8 @@ import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
 } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, McpServerConfig } from "@t3tools/contracts";
+import { definedMcpServers } from "@t3tools/client-runtime/tools-settings";
+import type { EnvironmentId, McpServerConfig, ProjectId } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useRef, useState, type ReactNode, type Ref } from "react";
 import { Keyboard, Platform, ScrollView, View, type ScrollViewInstance } from "react-native";
@@ -38,9 +39,11 @@ import { useAtomCommand } from "../../state/use-atom-command";
 
 type FormSection = ReturnType<typeof draftProblemSection>;
 
-/** Adds, edits or imports one of an environment's MCP servers, which every agent there gets. */
+/** Adds, edits or imports one of an environment's MCP servers, or one project's own. */
 export function McpServerSheet(props: {
   readonly environmentId: EnvironmentId;
+  /** Set for one project's own server; the environment's otherwise. */
+  readonly projectId?: ProjectId | undefined;
   readonly mode: McpServerFormMode;
   /** After a server is added, by hand or from an agent's config. */
   readonly onAdded: (name: string, config: McpServerConfig) => void;
@@ -48,14 +51,13 @@ export function McpServerSheet(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { environmentId, mode } = props;
+  const { environmentId, projectId, mode } = props;
   // A failure's cause can hold what was typed, so it's shown here and not logged.
   const quiet = { reportFailure: false, reportDefect: false };
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, quiet);
   const signOut = useAtomCommand(serverEnvironment.mcpGatewaySignOut, quiet);
-  const names = Object.keys(
-    useAtomValue(serverEnvironment.settingsValueAtom(environmentId))?.mcpServers ?? {},
-  );
+  const settingsAtom = serverEnvironment.settingsValueAtom(environmentId);
+  const names = Object.keys(definedMcpServers(useAtomValue(settingsAtom), projectId));
   const [draft, setDraft] = useState(() => initialDraft(mode));
   const [attempted, setAttempted] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -99,11 +101,8 @@ export function McpServerSheet(props: {
     const { name, config, result } = await saveServerDraft(mode, draft, {
       signOut: (input) => signOut({ environmentId, input }),
       save: (patch) => updateSettings({ environmentId, input: { patch } }),
-      hasServer: (server) =>
-        Object.hasOwn(
-          appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId))?.mcpServers ?? {},
-          server,
-        ),
+      settings: () => appAtomRegistry.get(settingsAtom),
+      projectId,
     });
     if (result === null) {
       setSaving(false);
@@ -211,7 +210,9 @@ export function McpServerSheet(props: {
             footer={[
               mode.kind === "import"
                 ? gt`Every agent gets it from T3 Code. The agent's own config stays as it is.`
-                : gt`Every agent in this environment gets it.`,
+                : projectId === undefined
+                  ? gt`Every agent in this environment gets it.`
+                  : gt`Only agents working in this project get it. It replaces an environment server with the same name.`,
               ...(mode.kind === "import" && mode.server.dropped.length > 0
                 ? [
                     gt`T3 Code doesn't keep these settings: ${{ settings: mode.server.dropped.join(", ") }}.`,

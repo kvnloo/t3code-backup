@@ -8,7 +8,7 @@ import {
   takenServerNames,
 } from "@t3tools/client-runtime/mcp-server-form";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type { EnvironmentId, McpServerConfig } from "@t3tools/contracts";
+import type { EnvironmentId, McpServerConfig, ProjectId } from "@t3tools/contracts";
 import { Atom } from "effect/reactivity";
 
 import { appAtomRegistry } from "../../state/registry.ts";
@@ -16,6 +16,8 @@ import { serverEnvironment } from "../../state/server.ts";
 
 interface McpServerEditorTarget {
   readonly environmentId: EnvironmentId;
+  /** Set for one project's own server; the environment's otherwise. */
+  readonly projectId?: ProjectId | undefined;
   readonly mode: McpServerFormMode;
   /** After a server is added, by hand or from an agent's config. */
   readonly onAdded: (name: string, config: McpServerConfig) => void;
@@ -95,7 +97,7 @@ export function editorProblem(editor: McpServerEditor, names: Iterable<string>) 
 const quiet = { reportFailure: false, reportDefect: false } as const;
 
 /** Saves the draft. A failure's cause can hold what was typed, so it isn't logged. */
-export function saveMcpServerEditor({ environmentId, mode, draft }: McpServerEditor) {
+export function saveMcpServerEditor({ environmentId, projectId, mode, draft }: McpServerEditor) {
   return saveServerDraft(mode, draft, {
     signOut: (input) =>
       runAtomCommand(
@@ -111,10 +113,7 @@ export function saveMcpServerEditor({ environmentId, mode, draft }: McpServerEdi
         { environmentId, input: { patch } },
         quiet,
       ),
-    hasServer: (server) =>
-      Object.hasOwn(
-        appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId))?.mcpServers ?? {},
-        server,
-      ),
+    settings: () => appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId)),
+    projectId,
   });
 }

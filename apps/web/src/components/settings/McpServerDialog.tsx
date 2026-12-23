@@ -11,7 +11,9 @@ import {
   type McpServerFormMode,
   type McpVariableDraft,
 } from "@t3tools/client-runtime/mcp-server-form";
-import type { AgentMcpServer, EnvironmentId, McpServerConfig } from "@t3tools/contracts";
+import { definedMcpServers } from "@t3tools/client-runtime/tools-settings";
+import { useAtomValue } from "@effect/atom-react";
+import type { AgentMcpServer, EnvironmentId, McpServerConfig, ProjectId } from "@t3tools/contracts";
 import { T, useGT, useMessages } from "gt-react";
 import { PlusIcon, XIcon } from "lucide-react";
 import { useId, useRef, useState } from "react";
@@ -37,21 +39,22 @@ import { Textarea } from "../ui/textarea";
 import { ToggleGroup, ToggleGroupItem } from "../ui/toggle-group";
 import { toastManager } from "../ui/toast";
 
-/** Adding, editing and importing an environment's MCP servers, which every agent there gets. */
+/** Adding, editing and importing an environment's MCP servers, or one project's own. */
 export function useMcpServerDialog(options: {
   readonly environmentId: EnvironmentId;
-  /** The environment's server names. */
-  readonly names: ReadonlySet<string>;
   /** After a server is added, by hand or from an agent's config. */
-  readonly onAdded?: (name: string, config: McpServerConfig) => void;
+  readonly onAdded?: (name: string, config: McpServerConfig, projectId?: ProjectId) => void;
 }) {
   const [session, setSession] = useState<{
     readonly mode: McpServerFormMode;
+    readonly projectId: ProjectId | undefined;
     readonly id: number;
   } | null>(null);
+  const settings = useAtomValue(serverEnvironment.settingsValueAtom(options.environmentId));
   // Never reset, so a save that finishes late can't match a dialog opened after it.
   const sessions = useRef(0);
-  const open = (mode: McpServerFormMode) => setSession({ mode, id: ++sessions.current });
+  const open = (mode: McpServerFormMode, projectId?: ProjectId) =>
+    setSession({ mode, projectId, id: ++sessions.current });
   const dialog = (
     <Dialog
       open={session !== null}
@@ -65,7 +68,9 @@ export function useMcpServerDialog(options: {
             key={session.id}
             mode={session.mode}
             environmentId={options.environmentId}
-            names={options.names}
+            projectId={session.projectId}
+            // Passed in, so a closing dialog doesn't find the name it just saved taken.
+            names={Object.keys(definedMcpServers(settings, session.projectId))}
             {...(options.onAdded === undefined ? {} : { onAdded: options.onAdded })}
             // A save that finishes after this dialog was replaced leaves the new one open.
             onClose={() => setSession((current) => (current?.id === session.id ? null : current))}
@@ -75,8 +80,9 @@ export function useMcpServerDialog(options: {
     </Dialog>
   );
   return {
-    add: () => open({ kind: "add" }),
-    edit: (name: string, config: McpServerConfig) => open({ kind: "edit", name, config }),
+    add: (projectId?: ProjectId) => open({ kind: "add" }, projectId),
+    edit: (name: string, config: McpServerConfig, projectId?: ProjectId) =>
+      open({ kind: "edit", name, config }, projectId),
     importServer: (server: AgentMcpServer, name: string) => open({ kind: "import", name, server }),
     dialog,
   };
@@ -85,14 +91,16 @@ export function useMcpServerDialog(options: {
 function McpServerForm({
   mode,
   environmentId,
+  projectId,
   names,
   onAdded,
   onClose,
 }: {
   readonly mode: McpServerFormMode;
   readonly environmentId: EnvironmentId;
-  readonly names: ReadonlySet<string>;
-  readonly onAdded?: (name: string, config: McpServerConfig) => void;
+  readonly projectId: ProjectId | undefined;
+  readonly names: ReadonlyArray<string>;
+  readonly onAdded?: (name: string, config: McpServerConfig, projectId?: ProjectId) => void;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
@@ -108,7 +116,7 @@ function McpServerForm({
   // Another client or an agent can remove the server while this is open, and saving would add it
   // back. Once gone it stays gone, so a replacement with the same name is never overwritten.
   const [removed, setRemoved] = useState(false);
-  if (!removed && mode.kind === "edit" && !names.has(mode.name)) setRemoved(true);
+  if (!removed && mode.kind === "edit" && !names.includes(mode.name)) setRemoved(true);
   const problem = attempted ? draftProblem(draft, taken) : undefined;
 
   const update = (patch: Partial<McpServerDraft>) =>
@@ -128,11 +136,8 @@ function McpServerForm({
     const { name, config, result } = await saveServerDraft(mode, draft, {
       signOut: (input) => signOut({ environmentId, input }),
       save: (patch) => save({ environmentId, input: { patch } }),
-      hasServer: (server) =>
-        Object.hasOwn(
-          appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId))?.mcpServers ?? {},
-          server,
-        ),
+      settings: () => appAtomRegistry.get(serverEnvironment.settingsValueAtom(environmentId)),
+      projectId,
     });
     setSaving(false);
     if (result === null) {
@@ -144,7 +149,7 @@ function McpServerForm({
       return;
     }
     onClose();
-    if (mode.kind !== "edit") onAdded?.(name, config);
+    if (mode.kind !== "edit") onAdded?.(name, config, projectId);
     toastManager.add({
       type: "success",
       title: mode.kind === "edit" ? gt`Saved ${{ server: name }}` : gt`Added ${{ server: name }}`,
@@ -165,8 +170,13 @@ function McpServerForm({
         <DialogDescription>
           {mode.kind === "import" ? (
             <T>Every agent gets it from T3 Code. The agent's own config stays as it is.</T>
-          ) : (
+          ) : projectId === undefined ? (
             <T>Every agent in this environment gets it.</T>
+          ) : (
+            <T>
+              Only agents working in this project get it. It replaces an environment server with the
+              same name.
+            </T>
           )}
         </DialogDescription>
       </DialogHeader>

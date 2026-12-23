@@ -4,13 +4,17 @@ import {
   type McpServerConfig,
   type McpServerTransport,
   type McpServerVariable,
+  type ProjectId,
+  type ServerSettings,
 } from "@t3tools/contracts";
 import { isWebUrl } from "@t3tools/shared/url";
+import * as Cause from "effect/Cause";
+import { AsyncResult } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-i18n";
 
 import type { AtomCommandResult } from "./state/runtime.ts";
-import type { McpServerCommands } from "./toolsSettings.ts";
+import { definedMcpServers, saveMcpServerPatch, type McpServerCommands } from "./toolsSettings.ts";
 
 /** What the form was opened for: a new server, a saved one, or one from an agent's own config. */
 export type McpServerFormMode =
@@ -73,7 +77,7 @@ export function initialDraft(mode: McpServerFormMode): McpServerDraft {
   }
 }
 
-/** The names a draft can't take: every server's on the environment, except the one being edited. */
+/** The names a draft can't take: every server's defined beside it, except the one being edited. */
 export function takenServerNames(
   mode: McpServerFormMode,
   names: Iterable<string>,
@@ -320,10 +324,13 @@ export async function saveServerDraft(
   {
     signOut,
     save,
-    hasServer,
+    settings,
+    projectId,
   }: McpServerCommands & {
-    /** Whether the environment has the server now, not when the form last rendered. */
-    readonly hasServer: (name: string) => boolean;
+    /** The environment's settings now, not when the form last rendered. */
+    readonly settings: () => ServerSettings | null;
+    /** The project the server is for; every project on the environment otherwise. */
+    readonly projectId?: ProjectId | undefined;
   },
 ): Promise<{
   readonly name: string;
@@ -345,9 +352,18 @@ export async function saveServerDraft(
     previous?.type === "http" &&
     (config.transport.type !== "http" || config.transport.url !== previous.url)
   ) {
-    const result = await signOut({ server: name });
+    const result = await signOut({
+      server: name,
+      ...(projectId === undefined ? {} : { removingFrom: projectId }),
+    });
     if (result._tag === "Failure") return { name, config, result };
-    if (!hasServer(name)) return { name, config, result: null };
+    if (!Object.hasOwn(definedMcpServers(settings(), projectId), name)) {
+      return { name, config, result: null };
+    }
   }
-  return { name, config, result: await save({ mcpServers: { [name]: config } }) };
+  const current = settings();
+  if (current === null) {
+    return { name, config, result: AsyncResult.failure(Cause.fail("settings unavailable")) };
+  }
+  return { name, config, result: await save(saveMcpServerPatch(current, projectId, name, config)) };
 }

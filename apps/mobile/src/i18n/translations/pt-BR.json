@@ -1479,6 +1479,7 @@
   "66436082d2f0231b": ["Adicionar ", ["server"], " ao T3 Code"],
   "dd93409ad3cb22af": "Todo agente o recebe do T3 Code. A configuração do próprio agente continua como está.",
   "02e51bc910b0155a": "Todo agente deste ambiente o recebe.",
+  "114a000138497bbb": "Só os agentes que trabalham neste projeto o recebem. Ele substitui um servidor do ambiente com o mesmo nome.",
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "Ordem das abas",
   "2d1af586539c9b77": "Oculta",

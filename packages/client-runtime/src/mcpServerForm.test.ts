@@ -1,4 +1,9 @@
-import type { McpServerConfig } from "@t3tools/contracts";
+import {
+  DEFAULT_SERVER_SETTINGS,
+  ProjectId,
+  type McpServerConfig,
+  type ServerSettings,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
@@ -112,6 +117,7 @@ describe("MCP server form", () => {
   it("signs out before moving a server, and saves nothing if that fails or the server is gone", async () => {
     const mode = { kind: "edit", name: "tracker", config: saved } as const;
     const moved = { ...draftOf("tracker", saved.transport), url: "https://new.example/mcp" };
+    const settings = { ...DEFAULT_SERVER_SETTINGS, mcpServers: { tracker: saved } };
     const steps: Array<string> = [];
     const save = async () => {
       steps.push("save");
@@ -123,7 +129,7 @@ describe("MCP server form", () => {
         return AsyncResult.success(undefined);
       },
       save,
-      hasServer: () => true,
+      settings: () => settings,
     });
     expect(steps).toEqual(["sign out tracker", "save"]);
 
@@ -131,21 +137,50 @@ describe("MCP server form", () => {
     const { result } = await saveServerDraft(mode, moved, {
       signOut: async () => AsyncResult.failure(Cause.fail("offline")),
       save,
-      hasServer: () => true,
+      settings: () => settings,
     });
     expect(result?._tag).toBe("Failure");
     expect(steps).toEqual([]);
 
-    let exists = true;
+    let current: ServerSettings = settings;
     const removed = await saveServerDraft(mode, moved, {
       signOut: async () => {
-        exists = false;
+        current = DEFAULT_SERVER_SETTINGS;
         return AsyncResult.success(undefined);
       },
       save,
-      hasServer: () => exists,
+      settings: () => current,
     });
     expect(removed.result).toBeNull();
     expect(steps).toEqual([]);
+  });
+
+  it("saves a project's server beside its other settings, signing out only an unshared address", async () => {
+    const projectId = ProjectId.make("project-a");
+    const other = { enabled: false };
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      projectSettingsOverrides: {
+        [projectId]: { defaultAutoPull: false, mcpServers: { other, tracker: saved } },
+      },
+    };
+    const mode = { kind: "edit", name: "tracker", config: saved } as const;
+    const moved = { ...draftOf("tracker", saved.transport), url: "https://new.example/mcp" };
+    const signOut = vi.fn(async () => AsyncResult.success(undefined));
+    const save = vi.fn(async () => AsyncResult.success(undefined));
+
+    const { config } = await saveServerDraft(mode, moved, {
+      signOut,
+      save,
+      settings: () => settings,
+      projectId,
+    });
+
+    expect(signOut).toHaveBeenCalledWith({ server: "tracker", removingFrom: projectId });
+    expect(save).toHaveBeenCalledWith({
+      projectSettingsOverrides: {
+        [projectId]: { defaultAutoPull: false, mcpServers: { other, tracker: config } },
+      },
+    });
   });
 });

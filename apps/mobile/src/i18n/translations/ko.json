@@ -1475,6 +1475,7 @@
   "66436082d2f0231b": [["server"], "을(를) T3 Code에 추가"],
   "dd93409ad3cb22af": "모든 에이전트가 T3 Code에서 받습니다. 에이전트 자체 설정은 그대로 유지됩니다.",
   "02e51bc910b0155a": "이 환경의 모든 에이전트가 받습니다.",
+  "114a000138497bbb": "이 프로젝트에서 작업하는 에이전트만 받습니다. 같은 이름의 환경 서버가 있으면 이를 대체합니다.",
   "2e9a0d339c3466d9": "The bottom bar shows the first three enabled sections alongside Settings. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.",
   "55e1dbf06069a49a": "탭 순서",
   "2d1af586539c9b77": "숨김",
