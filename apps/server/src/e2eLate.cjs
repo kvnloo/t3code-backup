@@ -1,0 +1,3 @@
+// started in a console of its own; starts the app only after that console is gone
+const fs = require("node:fs"), cp = require("node:child_process"), [exe, args, go, note] = [process.env.E2E_EXE, JSON.parse(process.env.E2E_ARGS), process.env.E2E_GO, process.env.E2E_NOTE];
+fs.writeFileSync(note, "waiting"); const t = setInterval(() => { if (!fs.existsSync(go)) return; clearInterval(t); try { const c = cp.spawn(exe, args, { cwd: process.env.E2E_CWD, stdio: "inherit" }); c.on("error", (e) => fs.writeFileSync(note, "spawn " + e.code)); c.on("spawn", () => fs.writeFileSync(note, "started")); } catch (e) { fs.writeFileSync(note, "threw " + e.code); } setTimeout(() => {}, 600000); }, 200);
