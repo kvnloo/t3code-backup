@@ -26,7 +26,7 @@ permissions:
 jobs:
   test:
     name: Test (${{ inputs.package || 'all non-server' }})
-    runs-on: blacksmith-8vcpu-windows-2025
+    runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 45
     steps:
       - name: Checkout
