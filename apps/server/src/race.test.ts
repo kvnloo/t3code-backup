@@ -1,0 +1,60 @@
+// @ts-nocheck -- throwaway e2e proof, #63697: changes made right before the branch deletion
+import * as CP from "node:child_process"; import * as FS from "node:fs"; import * as P from "node:path"; import { it } from "vite-plus/test";
+import { binTs, freePort, out, sleep } from "./e2eSrv.ts"; import * as D from "./e2eDesk.ts"; import * as K from "./e2eKit.ts"; import * as M from "./e2eMore.ts"; import * as W from "./e2eWs.ts";
+const L = K.LABEL, T0 = Date.now(), log = (s) => out(`${L} ${((Date.now() - T0) / 1000).toFixed(1)}s ${s}`), read = (p) => { try { return FS.readFileSync(p, "utf8"); } catch { return ""; } };
+const REAL = "C:\\Program Files\\Git\\mingw64\\bin\\realgit.exe", HOOKS = "C:\\gitshim\\hooks", SPOTS = ["cmd", "bin", "mingw64\\bin"].map((d) => `C:\\Program Files\\Git\\${d}\\git.exe`);
+const raw = (cwd, ...a) => { const r = CP.spawnSync(REAL, ["-c", "user.email=t@example.com", "-c", "user.name=t", ...a], { cwd, encoding: "utf8" }); return { ok: r.status === 0, t: (r.stdout + r.stderr).trim() }; };
+const git = (cwd, ...a) => { const r = raw(cwd, ...a); if (!r.ok) throw new Error(`git ${a.join(" ")}: ${r.t}`); return r.t; };
+it("branch cleanup races on Windows", async () => {
+  D.os(); W.dropGitEnv(); const root = K.tmp("race"), home = P.join(root, "home"), app = P.join(root, "My Shop"), other = P.join(root, "other"), bare = P.join(root, "remote shop.git"); let srv, holder, ws;
+  FS.mkdirSync(HOOKS, { recursive: true }); FS.copyFileSync(SPOTS[2], REAL);
+  const exe = P.join(root, "git.exe"), c = CP.spawnSync("C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe", ["/nologo", `/out:${exe}`, P.join(import.meta.dirname, "e2eGit.cs")], { encoding: "utf8" }); if (c.status) throw new Error("csc " + c.stdout);
+  for (const f of SPOTS) { FS.renameSync(f, f + ".orig"); FS.copyFileSync(exe, f); }
+  try {
+    log(`${CP.spawnSync("git", ["--version"], { encoding: "utf8" }).stdout.trim()} through the wrapper`);
+    for (const d of [P.join(home, "userdata"), P.join(root, "start"), P.join(root, "seed")]) FS.mkdirSync(d, { recursive: true });
+    FS.writeFileSync(P.join(home, "userdata", "settings.json"), JSON.stringify({ storageCleanup: { worktreeSettledAfterDays: 0 }, textGenerationModelSelection: { instanceId: "e2e", model: "reply-1" }, providerInstances: D.acp(P.join(import.meta.dirname, "e2eName.json")) }));
+    const port = await freePort(), logf = P.join(root, "server.log"), fd = FS.openSync(logf, "a"); srv = CP.spawn(process.execPath, [binTs, "--base-dir", home, "--host", "127.0.0.1", "--port", String(port), "--no-browser"], { env: D.cleanEnv(), cwd: P.join(root, "start"), stdio: ["ignore", fd, fd] });
+    const origin = `http://127.0.0.1:${port}`; await K.until(() => fetch(`${origin}/.well-known/t3/environment`).then((r) => r.ok, () => false), 120_000, "server " + read(logf).slice(-1500));
+    const seed = P.join(root, "seed"); git(seed, "init", "-q", "-b", "main"); FS.writeFileSync(P.join(seed, "README.md"), "x\n"); git(seed, "add", "."); git(seed, "commit", "-qm", "init"); git(root, "clone", "-q", "--bare", seed, bare); git(root, "clone", "-q", bare, app); git(root, "clone", "-q", bare, other); git(app, "push", "-q", "origin", "main:stale-base"); git(app, "fetch", "-q");
+    K.must(home, ["project", "add", app]); ws = await W.connect(home, origin); const pid = W.projectId(home, app), sel = { instanceId: "e2e", model: "reply-1" };
+    const cmd = (type, threadId, x = {}) => ws.call("orchestration.dispatchCommand", { type, commandId: W.uid(), threadId, ...x }), recs = (t, id) => { for (let i = 0; ; i++) try { return W.recs(home, t, id); } catch (e) { if (i > 20) throw e; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100); } };
+    const runs = (t) => recs("runs", t).sort((a, b) => a.ordinal - b.ordinal).map((r) => r.status), done = (t, k) => K.until(() => runs(t).length >= k && runs(t).slice(0, k).every((x) => /completed|rolled_back/.test(x)), 90_000, `run ${k}`);
+    const say = (t, text) => cmd("message.dispatch", t, { createdBy: "user", creationSource: "web", messageId: W.uid(), text, attachments: [], dispatchMode: { type: "start_immediately" }, modelSelection: sel });
+    const names = ["none", "keep", "resume", "files", "pushed", "unmerged", "tracked", "commitBetween", "checkoutBetween", "threadBetween", "caseElsewhere", "caseBetween", "refHeld"], T = {}, wt = {}, br = {}, sha = {}, first = {};
+    await Promise.all(names.map(async (k) => { T[k] = await W.launch(ws, pid, { title: k, provider: "e2e", model: "reply-1", text: k }); await done(T[k], 1); })); await sleep(6000);
+    for (const k of names) { const t = recs("threads", T[k])[0]; wt[k] = t.worktreePath; br[k] = t.branch; }
+    log(`branches ${names.map((k) => `${k}=${br[k]}:${raw(app, "config", `branch.${br[k]}.t3-created`).t || "-"}`).join(" ")}`);
+    for (const k of names) if (k !== "none") { FS.writeFileSync(P.join(wt[k], `${k}.txt`), k); git(wt[k], "add", "."); git(wt[k], "commit", "-qm", k); }
+    for (const k of ["keep", "files"]) { await say(T[k], "second"); await done(T[k], 2); } await sleep(2000);
+    git(wt.pushed, "push", "-q", "origin", br.pushed);
+    for (const k of names) { sha[k] = git(wt[k], "rev-parse", "HEAD"); if (["none", "unmerged"].includes(k)) continue; git(other, "fetch", "-q", wt[k], br[k]); git(other, "merge", "-q", "--no-ff", "-m", `Merge ${k}`, "FETCH_HEAD"); } git(other, "push", "-q", "origin", "main");
+    git(app, "config", `branch.${br.tracked}.remote`, "origin"); git(app, "config", `branch.${br.tracked}.merge`, "refs/heads/stale-base");
+    const up = (b) => b.replace(/[^/]+$/, (x) => x.toUpperCase()), person = (k) => P.join(root, `person ${k}`); log(`checked out in another case: ${JSON.stringify(raw(app, "worktree", "add", person("caseElsewhere"), up(br.caseElsewhere)))}, HEAD ${read(P.join(app, ".git", "worktrees", "person-caseElsewhere", "HEAD")).trim() || raw(person("caseElsewhere"), "symbolic-ref", "HEAD").t}`);
+    const holderT = await W.launch(ws, pid, { title: "holder", provider: "e2e", model: "reply-1", root: true, text: "holder" }); await done(holderT, 1);
+    const at = (b) => `(branch -[dD] -- ${b}|delete refs/heads/${b} )`; let between = null;
+    const act = {
+      commitBetween: [at(br.commitBetween), () => { between = git(app, "commit-tree", "-p", sha.commitBetween, "-m", "between", `${sha.commitBetween}^{tree}`); git(app, "update-ref", `refs/heads/${br.commitBetween}`, between); }],
+      checkoutBetween: [at(br.checkoutBetween), () => git(app, "worktree", "add", person("checkoutBetween"), br.checkoutBetween)],
+      caseBetween: [at(br.caseBetween), () => git(app, "worktree", "add", person("caseBetween"), up(br.caseBetween))],
+      threadBetween: [`worktree remove.*${P.basename(wt.threadBetween)}`, async () => { await cmd("thread.metadata.update", holderT, { branch: br.threadBetween }); await sleep(500); }],
+      refHeld: [at(br.refHeld), async () => { const f = P.join(app, ".git", "refs", "heads", ...br.refHeld.split("/")); log(`refHeld loose file ${FS.existsSync(f)}`); holder = CP.spawn("powershell", ["-NoProfile", "-Command", `$f=[IO.File]::Open('${f}','Open','Read','Read'); Write-Output held; Start-Sleep 900`], { stdio: ["ignore", "pipe", "ignore"] }); await new Promise((r) => holder.stdout.once("data", r)); }],
+    }, fired = {};
+    let over = false; for (const [k, [m]] of Object.entries(act)) FS.writeFileSync(P.join(HOOKS, `${k}.txt`), m);
+    const watch = (async () => { while (!over) { for (const k of Object.keys(act)) if (!fired[k] && FS.existsSync(P.join(HOOKS, `${k}.at`))) { try { await act[k][1](); fired[k] = "done"; } catch (e) { fired[k] = `failed ${String(e).slice(0, 300)}`; } FS.writeFileSync(P.join(HOOKS, `${k}.go`), ""); } await sleep(40); } })();
+    for (const k of names) await cmd("thread.settle", T[k]); await sleep(64_000);
+    for (let i = 0; i < 10; i++) { const r = await ws.call("server.runStorageCleanup", {}); log(`cleanup ${i + 1}: ${JSON.stringify(r.counts ?? r).slice(0, 200)}`); const left = names.filter((k) => FS.existsSync(wt[k])); if (!left.length) break; log(`folders left: ${left.map((k) => `${k} (${(r.entries ?? []).filter((e) => e.threadId === T[k]).map((e) => `${e.outcome}: ${e.reason}`).join("|").slice(0, 200)})`).join(", ")}`); await sleep(10_000); }
+    over = true; await watch; log(`changes made in between: ${JSON.stringify(fired)}`);
+    const local = (b) => { const r = raw(app, "rev-parse", "-q", "--verify", `refs/heads/${b}`); return r.ok ? r.t : null; }, saved = (b) => { const r = raw(app, "rev-parse", "-q", "--verify", `refs/t3/deleted-branches/${b}`); return r.ok ? r.t : null; };
+    const show = (k) => { const now = local(br[k]), s = saved(br[k]); return `folder ${FS.existsSync(wt[k]) ? "there" : "removed"}, branch ${now === null ? "DELETED" : now === sha[k] ? "kept" : "kept at a newer commit"}, commit saved ${s === sha[k] ? "yes" : s ? "OTHER" : "no"}, config lines ${(raw(app, "config", "--get-regexp", `^branch\\.${br[k]}\\.`).t.match(/\n/g) ?? []).length + (raw(app, "config", "--get-regexp", `^branch\\.${br[k]}\\.`).ok ? 1 : 0)}`; };
+    for (const k of names) log(`CLEAN ${k}: ${show(k)}`);
+    log(`RESULT commit made in between: ${between && local(br.commitBetween) === between ? "SAFE" : "LOST or not made"}; thread claim: branch ${local(br.threadBetween) === sha.threadBetween ? "SAFE" : "LOST"}`);
+    for (const k of ["checkoutBetween", "caseBetween", "caseElsewhere"]) log(`RESULT ${k}: ${FS.existsSync(person(k)) ? `${raw(person(k), "status", "-sb").t.split("\n")[0]}, HEAD ${raw(person(k), "rev-parse", "--verify", "-q", "HEAD").t === sha[k] ? "SAFE" : "BROKEN"}, symbolic ${raw(person(k), "symbolic-ref", "HEAD").t}` : "no other checkout"}`);
+    holder?.kill(); await sleep(1000); log(`RESULT refHeld after release: ${show("refHeld")}`); log(`fsck ${raw(app, "fsck", "--no-dangling").t.slice(0, 300) || "clean"}; for-each-ref ${git(app, "for-each-ref", "--format=%(refname)", "refs/heads").split("\n").length} local branches, local main behind by ${git(app, "rev-list", "--count", "main..origin/main")}`);
+    const back = (k, w) => { const ok = FS.existsSync(wt[k]); log(`BACK ${k} ${w}: runs ${runs(T[k])}; folder ${ok ? "back" : "MISSING"} on ${ok ? (raw(wt[k], "branch", "--show-current").t === br[k] ? "its branch" : "ANOTHER branch") : "-"}, own file ${FS.existsSync(P.join(wt[k], `${k}.txt`)) ? "PRESENT" : "MISSING"}, commit ${ok ? (raw(wt[k], "rev-parse", "HEAD").t === sha[k] ? "its own" : raw(wt[k], "log", "-1", "--format=%s").t) : "-"}, clean ${ok ? raw(wt[k], "status", "--porcelain").t === "" : "-"}`); };
+    const rewind = async (k, restoreFiles) => { const cp = recs("checkpoints", T[k]).filter((c) => (c.appRunOrdinal ?? c.ordinalWithinScope) === 1 && c.status === "ready").at(-1); await cmd("checkpoint.rollback", T[k], { scopeId: cp.scopeId, checkpointId: cp.id, restoreFiles }); await K.until(() => runs(T[k])[1] === "rolled_back", 60_000, `rollback ${runs(T[k])}`); await sleep(1500); back(k, restoreFiles ? "edit from here, revert files too" : "edit from here, KEEP CHANGES"); };
+    const go = async (k) => { await say(T[k], "go on"); await done(T[k], 2); await sleep(1000); back(k, "new message"); };
+    for (const [k, f] of [["keep", () => rewind("keep", false)], ["files", () => rewind("files", true)], ...["none", "resume", "pushed", "unmerged", "tracked", "commitBetween", "refHeld"].map((k) => [k, () => go(k)])]) try { await f(); } catch (e) { log(`FAILED ${k} ${String(e.message).slice(0, 500)}`); }
+    log(`server warnings about the deletion: ${(read(logf).match(/[^\n]*deleteShippedBranch[^\n]*/g) ?? []).length} ${(read(logf).match(/[^\n]*(cannot delete ref|unable to|Permission denied|failed to)[^\n]*/gi) ?? []).slice(0, 4).join(" // ").slice(0, 700)}`);
+  } catch (e) { log(`STOPPED ${String(e.stack ?? e).slice(0, 1400)}`); } finally { ws?.close(); holder?.kill(); if (srv) CP.spawnSync("taskkill", ["/pid", String(srv.pid), "/T", "/F"]); for (const f of SPOTS) try { FS.rmSync(f, { force: true }); FS.renameSync(f + ".orig", f); } catch {} log("done"); }
+}, 1_200_000);
