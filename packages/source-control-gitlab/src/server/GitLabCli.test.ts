@@ -3,6 +3,7 @@ import { assert, it, afterEach, expect, vi } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as TestClock from "effect/testing/TestClock";
 import * as Path from "effect/Path";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
@@ -440,12 +441,29 @@ it.effect("names a project as GitLab answers for its whole web address, asked on
   }),
 );
 
+it.effect("asks for an HTTPS checkout's project once an hour, however often it is read", () =>
+  Effect.gen(function* () {
+    const { glab, calls, execute } = yield* makeMountedCli;
+    const lookup = "repo view https://code.example.com/gitlab/team/app --output json";
+    const remote = { host: "code.example.com", path: "gitlab/team/app", isWebPath: true };
+    yield* glab.projectOfRemote(remote);
+    yield* execute("api", "projects/gitlab%2Fteam%2Fapp/issues");
+    yield* TestClock.adjust("45 minutes");
+    yield* glab.projectOfRemote(remote);
+    assert.deepStrictEqual(calls, [lookup, "api projects/team%2Fapp/issues"]);
+    yield* TestClock.adjust("45 minutes");
+    yield* glab.projectOfRemote(remote);
+    assert.deepStrictEqual(calls.slice(2), [lookup]);
+  }),
+);
+
 it.effect("tells a group called like the server's path from the path itself", () =>
   Effect.gen(function* () {
     const { glab, calls, execute } = yield* makeMountedCli;
-    const project = yield* glab.projectOfSshRemote({
+    const project = yield* glab.projectOfRemote({
       host: "code.example.com",
       path: "gitlab/team/app",
+      isWebPath: false,
     });
     assert.strictEqual(project?.webUrl.href, "https://code.example.com/gitlab/gitlab/team/app");
     yield* execute("api", "projects/gitlab%2Fgitlab%2Fteam%2Fapp/merge_requests/9");

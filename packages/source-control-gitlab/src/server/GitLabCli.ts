@@ -345,10 +345,12 @@ export class GitLabCli extends Context.Service<
       readonly repository: string;
     }) => Effect.Effect<string>;
 
-    /** The project an SSH remote names; null when the server gives no answer. */
-    readonly projectOfSshRemote: (input: {
+    /** The project a remote names; null when the server gives no answer. */
+    readonly projectOfRemote: (input: {
       readonly host: string;
       readonly path: string;
+      /** An HTTPS remote names the project as its web address does, an SSH remote as the API does. */
+      readonly isWebPath: boolean;
     }) => Effect.Effect<GitLabProject | null>;
 
     readonly listMergeRequests: (input: {
@@ -690,16 +692,16 @@ export const make = Effect.gen(function* () {
     );
   };
 
-  const projectOfSshRemote: GitLabCli["Service"]["projectOfSshRemote"] = Effect.fn(
-    "GitLabCli.projectOfSshRemote",
-  )(function* ({ host, path }) {
-    const project = yield* Cache.get(projects, new ProjectLookup({ host, path, isWebPath: false }));
+  const projectOfRemote: GitLabCli["Service"]["projectOfRemote"] = Effect.fn(
+    "GitLabCli.projectOfRemote",
+  )(function* (remote) {
+    const project = yield* Cache.get(projects, new ProjectLookup(remote));
     // The same answer serves the project's web address, which is not looked up again.
-    if (Option.isSome(project)) {
+    if (!remote.isWebPath && Option.isSome(project)) {
       const webPath = project.value.webUrl.pathname.slice(1);
       yield* Cache.set(
         projects,
-        new ProjectLookup({ host, path: webPath, isWebPath: true }),
+        new ProjectLookup({ host: remote.host, path: webPath, isWebPath: true }),
         project,
       );
     }
@@ -772,7 +774,7 @@ export const make = Effect.gen(function* () {
   return GitLabCli.of({
     execute,
     apiProjectPath,
-    projectOfSshRemote,
+    projectOfRemote,
     listMergeRequests: Effect.fn("GitLabCli.listMergeRequests")(function* (input) {
       const limit = input.limit ?? 20;
       let pageSize = limit;

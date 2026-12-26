@@ -134,8 +134,17 @@ it.effect.each([
     webUrl: "https://code.example.test/gitlab/team/repo",
     refined: {
       displayName: "gitlab/team/repo",
+      serverPath: "gitlab",
       webUrl: "https://code.example.test/gitlab/team/repo",
     },
+  },
+  {
+    name: "tells the server's path from an HTTPS checkout's name",
+    remote: "https://code.example.test/gitlab/gitlab/repo.git",
+    displayName: "gitlab/gitlab/repo",
+    path: "gitlab/repo",
+    webUrl: "https://code.example.test/gitlab/gitlab/repo",
+    refined: { serverPath: "gitlab" },
   },
   {
     name: "keeps the name in the remote of a project that has moved",
@@ -149,19 +158,19 @@ it.effect.each([
     webUrl: "https://web.example.test/team/repo",
     refined: {},
   },
-])("$name", ({ path, webUrl, refined }) =>
+])("$name", ({ remote, displayName = "team/repo", path, webUrl, refined }) =>
   Effect.gen(function* () {
     const provider = yield* makeProvider({
-      projectOfSshRemote: () => Effect.succeed({ path, webUrl: new URL(webUrl) }),
+      projectOfRemote: () => Effect.succeed({ path, webUrl: new URL(webUrl) }),
     });
     const identity: RepositoryIdentity = {
-      canonicalKey: "code.example.test/team/repo",
+      canonicalKey: `code.example.test/${displayName}`,
       locator: {
         source: "git-remote",
         remoteName: "origin",
-        remoteUrl: "git@code.example.test:team/repo.git",
+        remoteUrl: remote ?? "git@code.example.test:team/repo.git",
       },
-      displayName: "team/repo",
+      displayName,
       provider: SourceControlProviderKind.make("gitlab"),
     };
     assert.deepStrictEqual(
